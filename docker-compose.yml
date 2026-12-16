@@ -1,0 +1,15 @@
+services:
+  guiwu:
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+    container_name: guiwu-server
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      # 生产环境请替换为随机强密码，例如: openssl rand -hex 24
+      GUIWU_API_TOKEN: ${GUIWU_API_TOKEN:-change-me-to-a-strong-token}
+      TZ: Asia/Shanghai
+    volumes:
+      - ./data:/data
