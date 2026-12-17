@@ -66,8 +66,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${GITHUB_REF_NAME}"
+          NOTES=$(git log -1 --pretty=%B | head -n 12)
           cp build/app/outputs/flutter-apk/guiwu-arm64-v8a.apk "guiwu-${TAG}-arm64-v8a.apk"
           cp build/app/outputs/flutter-apk/app-release.apk "guiwu-${TAG}-android.apk"
           gh release create "$TAG" "guiwu-${TAG}-arm64-v8a.apk" "guiwu-${TAG}-android.apk" \
             --title "归物 ${TAG}" \
-            --notes "内置应用内自动检查更新与高速下载安装机制（后续发版打开 App 即可一键自动升级）。现代安卓手机推荐下载更轻量的 \`arm64-v8a\` 包。"
+            --notes "$NOTES"
