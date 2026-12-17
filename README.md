@@ -1,5 +1,8 @@
 # 归物 · Guiwu (Self-Hosted)
 
+> **Self-hosted, zero-subscription, 100% data-private personal inventory & daily-cost tracker.**  
+> `Go 1.24+` · `Pure-Go SQLite (WAL)` · `Flutter (Offline-First MVVM)` · `Docker`
+
 极简、零会员费、100% 数据私有化的个人资产与物品志。
 
 - **全按天零维护**：录入购入价与日期后自动按持有天数摊薄日均成本，拒绝繁琐手动打卡。
@@ -30,7 +33,7 @@ guiwu/
 ## 一、个人服务器一键部署（Docker）
 
 ```bash
-git clone <your-repo-url> guiwu
+git clone https://github.com/Jax-Rene/guiwu.git
 cd guiwu
 
 # 1. 生成强随机 API Token
