@@ -41,6 +41,10 @@ func NewRouter(h *Handler, apiToken, uploadDir string) http.Handler {
 	apiMux.HandleFunc("DELETE /api/v1/wishes/{id}", h.DeleteWish)
 
 	apiMux.HandleFunc("POST /api/v1/uploads", h.UploadImage)
+	apiMux.HandleFunc("GET /api/v1/ai/config", h.GetAIConfig)
+	apiMux.HandleFunc("PUT /api/v1/ai/config", h.SaveAIConfig)
+	apiMux.HandleFunc("POST /api/v1/ai/recognize", h.AIRecognizePhoto)
+	apiMux.HandleFunc("POST /api/v1/ai/sticker", h.AIGenerateSticker)
 	apiMux.HandleFunc("GET /api/v1/backup/export", h.GetSnapshot)
 	apiMux.HandleFunc("POST /api/v1/backup/import", h.ImportBackup)
 

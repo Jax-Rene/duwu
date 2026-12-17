@@ -29,7 +29,7 @@ func main() {
 	}
 
 	store := repository.New(conn)
-	handler := api.NewHandler(store, cfg.UploadDir)
+	handler := api.NewHandler(store, cfg.DataDir, cfg.UploadDir)
 	router := api.NewRouter(handler, cfg.APIToken, cfg.UploadDir)
 
 	srv := &http.Server{

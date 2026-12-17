@@ -1,7 +1,7 @@
 name: guiwu_app
 description: "归物 · 自托管极简个人资产与物品志"
 publish_to: 'none'
-version: 0.2.3+5
+version: 0.3.0+6
 
 environment:
   sdk: ^3.12.0

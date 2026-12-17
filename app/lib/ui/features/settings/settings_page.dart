@@ -20,13 +20,27 @@ class SettingsPage extends StatefulWidget {
 class _SettingsPageState extends State<SettingsPage> {
   late final TextEditingController _urlCtrl;
   late final TextEditingController _tokenCtrl;
+  final _geminiKeyCtrl = TextEditingController();
   final _updateService = UpdateService();
 
   String? _statusMsg;
   bool _isError = false;
   bool _testing = false;
+
+  AiConfigStatus _aiStatus = const AiConfigStatus();
+  String _selectedImageModel = 'gemini-nano-banana-3';
+  bool _savingAi = false;
+  String? _aiMsg;
+  bool _aiError = false;
+
   bool _checkingUpdate = false;
   String _currentVersion = kFallbackAppVersion;
+
+  static const _imageModelOptions = [
+    ('gemini-nano-banana-3', 'Nano Banana 3（推荐 · 最高精度）'),
+    ('gemini-nano-banana-2.1', 'Nano Banana 2.1（高效通用）'),
+    ('gemini-3.1-flash-lite-image', 'Nano Banana 2 Lite（极速轻量）'),
+  ];
 
   @override
   void initState() {
@@ -36,13 +50,26 @@ class _SettingsPageState extends State<SettingsPage> {
         : widget.vm.serverConfig.baseUrl;
     _urlCtrl = TextEditingController(text: initialUrl);
     _tokenCtrl = TextEditingController(text: widget.vm.serverConfig.apiToken);
-    _loadMeta();
+    _loadMetaAndAi();
   }
 
-  Future<void> _loadMeta() async {
+  Future<void> _loadMetaAndAi() async {
     final meta = await _updateService.getAppMeta();
     if (mounted) {
       setState(() => _currentVersion = meta.version);
+    }
+    if (widget.vm.serverConfig.isConfigured) {
+      try {
+        final ai = await widget.vm.getAiConfig();
+        if (mounted) {
+          setState(() {
+            _aiStatus = ai;
+            if (_imageModelOptions.any((e) => e.$1 == ai.imageModel)) {
+              _selectedImageModel = ai.imageModel;
+            }
+          });
+        }
+      } catch (_) {}
     }
   }
 
@@ -50,6 +77,7 @@ class _SettingsPageState extends State<SettingsPage> {
   void dispose() {
     _urlCtrl.dispose();
     _tokenCtrl.dispose();
+    _geminiKeyCtrl.dispose();
     super.dispose();
   }
 
@@ -72,6 +100,7 @@ class _SettingsPageState extends State<SettingsPage> {
     final cfg = ServerConfig(baseUrl: url, apiToken: token);
     try {
       await widget.vm.verifyAndBindServer(cfg);
+      await _loadMetaAndAi();
       if (mounted) {
         setState(() {
           _isError = false;
@@ -94,7 +123,6 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
-  /// Smart paste: supports either raw token (`0bb795...`) or `https://host#token`.
   Future<void> _smartPasteAndConnect() async {
     final data = await Clipboard.getData(Clipboard.kTextPlain);
     final raw = data?.text?.trim() ?? '';
@@ -120,6 +148,49 @@ class _SettingsPageState extends State<SettingsPage> {
 
     if (_urlCtrl.text.trim().isNotEmpty && _tokenCtrl.text.trim().isNotEmpty) {
       await _saveAndTest();
+    }
+  }
+
+  Future<void> _pasteGeminiKey() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final raw = data?.text?.trim() ?? '';
+    if (raw.isNotEmpty) {
+      setState(() => _geminiKeyCtrl.text = raw);
+    }
+  }
+
+  Future<void> _saveAiConfig() async {
+    setState(() {
+      _savingAi = true;
+      _aiMsg = null;
+      _aiError = false;
+    });
+    try {
+      final updated = await widget.vm.saveAiConfig(
+        apiKey: _geminiKeyCtrl.text.trim().isEmpty
+            ? null
+            : _geminiKeyCtrl.text.trim(),
+        imageModel: _selectedImageModel,
+      );
+      if (mounted) {
+        _geminiKeyCtrl.clear();
+        setState(() {
+          _aiStatus = updated;
+          _aiError = false;
+          _aiMsg = updated.configured
+              ? '已保存至个人服务器（${updated.maskedKey}），拍照识物与手绘已就绪'
+              : '模型偏好已保存，请填入 Gemini API Key 启用';
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _aiError = true;
+          _aiMsg = '保存失败：$e';
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _savingAi = false);
     }
   }
 
@@ -164,7 +235,7 @@ class _SettingsPageState extends State<SettingsPage> {
         centerTitle: true,
       ),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 12, 20, 40),
+        padding: const EdgeInsets.fromLTRB(20, 12, 20, 44),
         children: [
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -268,6 +339,112 @@ class _SettingsPageState extends State<SettingsPage> {
                     style: TextStyle(
                       fontSize: 12.5,
                       color: _isError ? c.crimson : c.sage,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 24),
+
+          // Gemini + Nano Banana AI Config Section
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                'AI 识物与手绘贴图（Gemini / Nano Banana）',
+                style: TextStyle(fontSize: 12.5, color: c.inkTertiary),
+              ),
+              Text(
+                _aiStatus.configured ? '已就绪 (${_aiStatus.maskedKey})' : '未配置',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                  color: _aiStatus.configured ? c.sage : c.ochre,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          HairlineCard(
+            radius: 18,
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  controller: _geminiKeyCtrl,
+                  obscureText: true,
+                  decoration: InputDecoration(
+                    labelText: _aiStatus.configured
+                        ? '更换 Gemini API Key（留空保持当前 Key）'
+                        : 'Gemini API Key（AIza...）',
+                    filled: true,
+                    fillColor: c.surfaceSubtle,
+                    suffixIcon: IconButton(
+                      icon: Icon(Icons.content_paste_rounded,
+                          size: 18, color: c.inkSecondary),
+                      tooltip: '粘贴剪贴板 Key',
+                      onPressed: _pasteGeminiKey,
+                    ),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide.none,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  decoration: BoxDecoration(
+                    color: c.surfaceSubtle,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: DropdownButtonHideUnderline(
+                    child: DropdownButton<String>(
+                      value: _selectedImageModel,
+                      isExpanded: true,
+                      dropdownColor: c.surface,
+                      style: TextStyle(fontSize: 13.5, color: c.ink),
+                      items: _imageModelOptions
+                          .map((opt) => DropdownMenuItem(
+                                value: opt.$1,
+                                child: Text(opt.$2),
+                              ))
+                          .toList(),
+                      onChanged: (v) {
+                        if (v != null) setState(() => _selectedImageModel = v);
+                      },
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                SizedBox(
+                  height: 44,
+                  child: FilledButton(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: c.actionBg,
+                      foregroundColor: c.actionFg,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    onPressed: _savingAi ? null : _saveAiConfig,
+                    child: Text(_savingAi ? '正在保存...' : '保存 AI 配置到服务器'),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  '识物默认使用 Gemini 4 Hydrogen，手绘贴图支持 Nano Banana 自动降级兜底；Key 仅加密权限保存在你的个人服务器（可在 aistudio.google.com/apikey 获取）。',
+                  style: TextStyle(fontSize: 11.5, height: 1.45, color: c.inkTertiary),
+                ),
+                if (_aiMsg != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    _aiMsg!,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: _aiError ? c.crimson : c.sage,
                     ),
                   ),
                 ],
