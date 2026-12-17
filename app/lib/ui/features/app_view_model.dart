@@ -172,6 +172,29 @@ class AppViewModel extends ChangeNotifier {
     }
   }
 
+  Future<AiConfigStatus> getAiConfig() => _repo.getAiConfig();
+
+  Future<AiConfigStatus> saveAiConfig({
+    String? apiKey,
+    String? imageModel,
+    String? visionModel,
+  }) =>
+      _repo.saveAiConfig(
+        apiKey: apiKey,
+        imageModel: imageModel,
+        visionModel: visionModel,
+      );
+
+  Future<AiRecognizeResult> recognizePhoto(File file) =>
+      _repo.recognizePhoto(file);
+
+  Future<String> generateSticker({
+    required String name,
+    String brand = '',
+    String category = '',
+  }) =>
+      _repo.generateSticker(name: name, brand: brand, category: category);
+
   Future<String?> uploadPhoto(File file) => _repo.uploadPhoto(file);
 
   Future<void> saveItem(AssetItem item) async {

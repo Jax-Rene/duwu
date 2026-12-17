@@ -24,6 +24,74 @@ class ServerConfig {
   }
 }
 
+class AiConfigStatus {
+  const AiConfigStatus({
+    this.configured = false,
+    this.maskedKey = '',
+    this.visionModel = 'gemini-4-hydrogen',
+    this.imageModel = 'gemini-nano-banana-3',
+  });
+
+  final bool configured;
+  final String maskedKey;
+  final String visionModel;
+  final String imageModel;
+
+  factory AiConfigStatus.fromJson(Map<String, dynamic> json) {
+    return AiConfigStatus(
+      configured: json['configured'] as bool? ?? false,
+      maskedKey: json['maskedKey'] as String? ?? '',
+      visionModel: json['visionModel'] as String? ?? 'gemini-4-hydrogen',
+      imageModel: json['imageModel'] as String? ?? 'gemini-nano-banana-3',
+    );
+  }
+}
+
+class AiRecognizeResult {
+  const AiRecognizeResult({
+    required this.name,
+    required this.brand,
+    required this.category,
+    required this.estimatedPrice,
+    required this.room,
+    required this.container,
+    required this.note,
+    required this.stickerUrl,
+    required this.originalUrl,
+    this.imageModelUsed = '',
+    this.warning = '',
+  });
+
+  final String name;
+  final String brand;
+  final String category;
+  final double estimatedPrice;
+  final String room;
+  final String container;
+  final String note;
+  final String stickerUrl;
+  final String originalUrl;
+  final String imageModelUsed;
+  final String warning;
+
+  factory AiRecognizeResult.fromJson(Map<String, dynamic> json) {
+    final item = json['item'] as Map<String, dynamic>? ?? const {};
+    return AiRecognizeResult(
+      name: item['name'] as String? ?? '',
+      brand: item['brand'] as String? ?? '',
+      category: item['category'] as String? ?? '生活',
+      estimatedPrice: (item['estimatedPrice'] as num?)?.toDouble() ?? 0,
+      room: item['room'] as String? ?? '书房',
+      container: item['container'] as String? ?? '桌面',
+      note: item['note'] as String? ?? '',
+      stickerUrl: json['stickerUrl'] as String? ?? '',
+      originalUrl: json['originalUrl'] as String? ?? '',
+      imageModelUsed: json['imageModelUsed'] as String? ?? '',
+      warning: json['warning'] as String? ?? '',
+    );
+  }
+}
+
 class ApiClient {
   ApiClient({http.Client? client}) : _client = client ?? http.Client();
 
@@ -153,6 +221,77 @@ class ApiClient {
     _ensureOk(res);
     final body = jsonDecode(res.body) as Map<String, dynamic>;
     return body['url'] as String? ?? '';
+  }
+
+  Future<AiConfigStatus> getAiConfig(ServerConfig cfg) async {
+    final res = await _client
+        .get(
+          Uri.parse('${cfg.normalizedBaseUrl}/api/v1/ai/config'),
+          headers: _headers(cfg, jsonBody: false),
+        )
+        .timeout(_timeout);
+    _ensureOk(res);
+    return AiConfigStatus.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
+  }
+
+  Future<AiConfigStatus> saveAiConfig(
+    ServerConfig cfg, {
+    String? apiKey,
+    String? imageModel,
+    String? visionModel,
+  }) async {
+    final res = await _client
+        .put(
+          Uri.parse('${cfg.normalizedBaseUrl}/api/v1/ai/config'),
+          headers: _headers(cfg),
+          body: jsonEncode({
+            if (apiKey != null && apiKey.trim().isNotEmpty) 'apiKey': apiKey.trim(),
+            if (imageModel != null && imageModel.trim().isNotEmpty)
+              'imageModel': imageModel.trim(),
+            if (visionModel != null && visionModel.trim().isNotEmpty)
+              'visionModel': visionModel.trim(),
+          }),
+        )
+        .timeout(_timeout);
+    _ensureOk(res);
+    return AiConfigStatus.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
+  }
+
+  Future<AiRecognizeResult> recognizePhoto(ServerConfig cfg, File file) async {
+    final req = http.MultipartRequest(
+      'POST',
+      Uri.parse('${cfg.normalizedBaseUrl}/api/v1/ai/recognize'),
+    );
+    if (cfg.apiToken.trim().isNotEmpty) {
+      req.headers['Authorization'] = 'Bearer ${cfg.apiToken.trim()}';
+    }
+    req.files.add(await http.MultipartFile.fromPath('file', file.path));
+    final streamed = await req.send().timeout(const Duration(seconds: 95));
+    final res = await http.Response.fromStream(streamed);
+    _ensureOk(res);
+    return AiRecognizeResult.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
+  }
+
+  Future<String> generateSticker(
+    ServerConfig cfg, {
+    required String name,
+    String brand = '',
+    String category = '',
+  }) async {
+    final res = await _client
+        .post(
+          Uri.parse('${cfg.normalizedBaseUrl}/api/v1/ai/sticker'),
+          headers: _headers(cfg),
+          body: jsonEncode({
+            'name': name,
+            'brand': brand,
+            'category': category,
+          }),
+        )
+        .timeout(const Duration(seconds: 95));
+    _ensureOk(res);
+    final body = jsonDecode(res.body) as Map<String, dynamic>;
+    return body['stickerUrl'] as String? ?? '';
   }
 
   Future<GuiwuSnapshot> importSnapshot(ServerConfig cfg, GuiwuSnapshot snap) async {

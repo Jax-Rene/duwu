@@ -79,6 +79,50 @@ class GuiwuRepository {
     await storage.saveSnapshot(_snapshot);
   }
 
+  Future<AiConfigStatus> getAiConfig() async {
+    if (!_serverConfig.isConfigured) return const AiConfigStatus();
+    return apiClient.getAiConfig(_serverConfig);
+  }
+
+  Future<AiConfigStatus> saveAiConfig({
+    String? apiKey,
+    String? imageModel,
+    String? visionModel,
+  }) {
+    if (!_serverConfig.isConfigured) {
+      throw const HttpException('请先绑定个人服务器');
+    }
+    return apiClient.saveAiConfig(
+      _serverConfig,
+      apiKey: apiKey,
+      imageModel: imageModel,
+      visionModel: visionModel,
+    );
+  }
+
+  Future<AiRecognizeResult> recognizePhoto(File file) {
+    if (!_serverConfig.isConfigured) {
+      throw const HttpException('请先绑定个人服务器以使用 AI 识物');
+    }
+    return apiClient.recognizePhoto(_serverConfig, file);
+  }
+
+  Future<String> generateSticker({
+    required String name,
+    String brand = '',
+    String category = '',
+  }) {
+    if (!_serverConfig.isConfigured) {
+      throw const HttpException('请先绑定个人服务器以生成手绘贴图');
+    }
+    return apiClient.generateSticker(
+      _serverConfig,
+      name: name,
+      brand: brand,
+      category: category,
+    );
+  }
+
   Future<String?> uploadPhoto(File file) async {
     if (!_serverConfig.isConfigured) {
       return 'file:${file.path}';

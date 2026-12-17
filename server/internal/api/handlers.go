@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/guiwu/server/internal/ai"
 	"github.com/guiwu/server/internal/model"
 	"github.com/guiwu/server/internal/repository"
 )
@@ -18,11 +19,16 @@ import (
 type Handler struct {
 	store     *repository.Store
 	uploadDir string
+	aiSvc     *ai.Service
 }
 
-func NewHandler(store *repository.Store, uploadDir string) *Handler {
+func NewHandler(store *repository.Store, dataDir, uploadDir string) *Handler {
 	_ = os.MkdirAll(uploadDir, 0o755)
-	return &Handler{store: store, uploadDir: uploadDir}
+	return &Handler{
+		store:     store,
+		uploadDir: uploadDir,
+		aiSvc:     ai.NewService(dataDir, uploadDir),
+	}
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
@@ -8,6 +9,7 @@ import '../../core/formatters.dart';
 import '../../core/theme.dart';
 import '../../core/widgets.dart';
 import '../app_view_model.dart';
+import '../settings/settings_page.dart';
 
 Future<void> showAddItemSheet(BuildContext context, AppViewModel vm) {
   return showModalBottomSheet<void>(
@@ -40,7 +42,15 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
 
   String _category = kItemCategories.first;
   String _purchaseDate = formatTodayIso();
-  String _selectedImage = kSampleAssets.first.$1;
+  String _selectedImage = '';
+  String _stickerUrl = '';
+  String _originalUrl = '';
+  bool _useSticker = true;
+
+  bool _aiWorking = false;
+  String _aiProgressLabel = '';
+  String? _aiNotice;
+  bool _aiNeedsKey = false;
   bool _saving = false;
 
   @override
@@ -54,17 +64,117 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
     super.dispose();
   }
 
-  Future<void> _pickPhoto() async {
+  Future<void> _captureAndRecognize(ImageSource source) async {
     final picker = ImagePicker();
     final xfile = await picker.pickImage(
-      source: ImageSource.gallery,
-      maxWidth: 1200,
-      imageQuality: 85,
+      source: source,
+      maxWidth: 1280,
+      imageQuality: 84,
     );
     if (xfile == null) return;
-    final uploaded = await widget.vm.uploadPhoto(File(xfile.path));
-    if (uploaded != null && mounted) {
-      setState(() => _selectedImage = uploaded);
+
+    final file = File(xfile.path);
+    setState(() {
+      _selectedImage = 'file:${file.path}';
+      _originalUrl = 'file:${file.path}';
+      _stickerUrl = '';
+      _useSticker = true;
+      _aiWorking = true;
+      _aiProgressLabel = '正在识别物品并绘制手绘贴图...';
+      _aiNotice = null;
+      _aiNeedsKey = false;
+    });
+
+    if (!widget.vm.serverConfig.isConfigured) {
+      setState(() {
+        _aiWorking = false;
+        _aiNeedsKey = true;
+        _aiNotice = '请先绑定个人服务器并配置 Gemini API Key，即可自动识物与手绘';
+      });
+      return;
+    }
+
+    try {
+      final res = await widget.vm.recognizePhoto(file);
+      if (!mounted) return;
+      setState(() {
+        if (res.name.isNotEmpty) _nameCtrl.text = res.name;
+        if (res.brand.isNotEmpty) _brandCtrl.text = res.brand;
+        if (kItemCategories.contains(res.category)) _category = res.category;
+        if (res.estimatedPrice > 0 && _priceCtrl.text.trim().isEmpty) {
+          _priceCtrl.text = res.estimatedPrice.round().toString();
+        }
+        if (res.room.isNotEmpty) _roomCtrl.text = res.room;
+        if (res.container.isNotEmpty) _containerCtrl.text = res.container;
+        if (res.note.isNotEmpty) _noteCtrl.text = res.note;
+
+        _originalUrl = res.originalUrl.isNotEmpty ? res.originalUrl : _originalUrl;
+        _stickerUrl = res.stickerUrl;
+        _useSticker = _stickerUrl.isNotEmpty;
+        _selectedImage = _useSticker ? _stickerUrl : _originalUrl;
+        _aiNotice = res.warning.isNotEmpty
+            ? res.warning
+            : '已自动填好信息并生成手绘贴图，核对价格后直接保存即可';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      final msg = e.toString();
+      // Fallback: still upload raw photo so user doesn't lose the picture
+      final uploaded = await widget.vm.uploadPhoto(file);
+      if (!mounted) return;
+      setState(() {
+        if (uploaded != null) {
+          _originalUrl = uploaded;
+          _selectedImage = uploaded;
+        }
+        _aiNeedsKey = msg.contains('412') || msg.contains('GEMINI_API_KEY');
+        _aiNotice = _aiNeedsKey
+            ? '尚未配置 Gemini API Key，先在设置中填入即可开启 AI 识物与手绘'
+            : 'AI 识别暂未成功（已保留原图）：$msg';
+      });
+    } finally {
+      if (mounted) setState(() => _aiWorking = false);
+    }
+  }
+
+  Future<void> _redrawFromText() async {
+    final name = _nameCtrl.text.trim();
+    if (name.isEmpty) {
+      setState(() => _aiNotice = '请先输入物品名称，再生成手绘贴图');
+      return;
+    }
+    setState(() {
+      _aiWorking = true;
+      _aiProgressLabel = '正在根据名称绘制手绘贴图...';
+      _aiNotice = null;
+      _aiNeedsKey = false;
+    });
+    try {
+      final url = await widget.vm.generateSticker(
+        name: name,
+        brand: _brandCtrl.text.trim(),
+        category: _category,
+      );
+      if (!mounted) return;
+      if (url.isNotEmpty) {
+        setState(() {
+          _stickerUrl = url;
+          _useSticker = true;
+          _selectedImage = url;
+          _aiNotice = '手绘贴图已生成';
+        });
+      }
+    } catch (e) {
+      if (!mounted) return;
+      final msg = e.toString();
+      setState(() {
+        _aiNeedsKey = msg.contains('412') || msg.contains('GEMINI_API_KEY');
+        _aiNotice = _aiNeedsKey
+            ? '请先在设置中填入 Gemini API Key'
+            : '生成手绘贴图失败：$msg';
+      });
+    } finally {
+      if (mounted) setState(() => _aiWorking = false);
     }
   }
 
@@ -84,7 +194,10 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
   Future<void> _save() async {
     final name = _nameCtrl.text.trim();
     final price = double.tryParse(_priceCtrl.text.trim()) ?? 0;
-    if (name.isEmpty) return;
+    if (name.isEmpty) {
+      setState(() => _aiNotice = '请填写物品名称，或先拍照由 AI 自动识别');
+      return;
+    }
 
     setState(() => _saving = true);
     final parsedDate = DateTime.tryParse(_purchaseDate) ?? DateTime.now();
@@ -95,7 +208,7 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
     final item = AssetItem(
       id: 'it_${DateTime.now().millisecondsSinceEpoch}',
       name: name,
-      brand: _brandCtrl.text.trim().isEmpty ? '自录' : _brandCtrl.text.trim(),
+      brand: _brandCtrl.text.trim().isEmpty ? '自选' : _brandCtrl.text.trim(),
       category: _category,
       price: price,
       purchaseDate: _purchaseDate,
@@ -133,9 +246,10 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
                   onPressed: () => Navigator.pop(context),
                   child: Text('取消', style: TextStyle(color: c.inkSecondary)),
                 ),
-                const Text('新物品', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w500)),
+                const Text('新物品',
+                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w500)),
                 TextButton(
-                  onPressed: _saving ? null : _save,
+                  onPressed: (_saving || _aiWorking) ? null : _save,
                   child: Text(
                     '保存',
                     style: TextStyle(fontWeight: FontWeight.w600, color: c.ink),
@@ -144,23 +258,166 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
               ],
             ),
 
+            // Photo / Hand-Drawn Sticker Preview Stage
+            const SizedBox(height: 6),
+            SizedBox(
+              width: 132,
+              height: 132,
+              child: ProductPhotoStage(
+                imageUrl: _selectedImage,
+                serverBaseUrl: widget.vm.serverConfig.baseUrl,
+                fit: BoxFit.contain,
+                borderRadius: BorderRadius.circular(20),
+              ),
+            ),
+
+            // Toggle between Hand-Drawn Sticker & Original Photo when both exist
+            if (_stickerUrl.isNotEmpty && _originalUrl.isNotEmpty && !_aiWorking) ...[
+              const SizedBox(height: 8),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  _miniToggle(c, '手绘贴图', _useSticker, () {
+                    setState(() {
+                      _useSticker = true;
+                      _selectedImage = _stickerUrl;
+                    });
+                  }),
+                  const SizedBox(width: 14),
+                  _miniToggle(c, '原始照片', !_useSticker, () {
+                    setState(() {
+                      _useSticker = false;
+                      _selectedImage = _originalUrl;
+                    });
+                  }),
+                ],
+              ),
+            ],
+
+            const SizedBox(height: 12),
+
+            // Primary Zero-Typing AI Action Row
+            if (_aiWorking) ...[
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Column(
+                  children: [
+                    Text(
+                      _aiProgressLabel,
+                      style: TextStyle(fontSize: 12.5, color: c.inkSecondary),
+                    ),
+                    const SizedBox(height: 8),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(2),
+                      child: LinearProgressIndicator(
+                        minHeight: 2.5,
+                        backgroundColor: c.surfaceSubtle,
+                        valueColor: AlwaysStoppedAnimation(c.ink),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ] else ...[
+              Row(
+                children: [
+                  Expanded(
+                    child: SizedBox(
+                      height: 42,
+                      child: FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: c.actionBg,
+                          foregroundColor: c.actionFg,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(13),
+                          ),
+                        ),
+                        onPressed: () => _captureAndRecognize(ImageSource.camera),
+                        icon: const Icon(Icons.photo_camera_outlined, size: 17),
+                        label: const Text('拍照识物手绘', style: TextStyle(fontSize: 13)),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: SizedBox(
+                      height: 42,
+                      child: FilledButton.tonalIcon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: c.surfaceSubtle,
+                          foregroundColor: c.ink,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(13),
+                          ),
+                        ),
+                        onPressed: () => _captureAndRecognize(ImageSource.gallery),
+                        icon: const Icon(Icons.photo_library_outlined, size: 17),
+                        label: const Text('相册 / 截图识图', style: TextStyle(fontSize: 13)),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+
+            if (_aiNotice != null) ...[
+              const SizedBox(height: 8),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Flexible(
+                    child: Text(
+                      _aiNotice!,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: _aiNeedsKey ? c.ochre : c.inkSecondary,
+                      ),
+                    ),
+                  ),
+                  if (_aiNeedsKey) ...[
+                    const SizedBox(width: 6),
+                    GestureDetector(
+                      onTap: () {
+                        Navigator.pop(context);
+                        Navigator.of(context).push(
+                          CupertinoPageRoute(
+                            builder: (_) => SettingsPage(vm: widget.vm),
+                          ),
+                        );
+                      },
+                      child: Text(
+                        '去配置 →',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: c.ink,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ],
+
             // Borderless Large Numeral Price Entry
             Padding(
-              padding: const EdgeInsets.symmetric(vertical: 8),
+              padding: const EdgeInsets.only(top: 10, bottom: 6),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 crossAxisAlignment: CrossAxisAlignment.baseline,
                 textBaseline: TextBaseline.alphabetic,
                 children: [
-                  Text('¥ ', style: TextStyle(fontSize: 22, color: c.inkTertiary)),
+                  Text('¥ ', style: TextStyle(fontSize: 20, color: c.inkTertiary)),
                   SizedBox(
                     width: 160,
                     child: TextField(
                       controller: _priceCtrl,
                       textAlign: TextAlign.center,
-                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      keyboardType:
+                          const TextInputType.numberWithOptions(decimal: true),
                       style: TextStyle(
-                        fontSize: 34,
+                        fontSize: 32,
                         fontWeight: FontWeight.w600,
                         color: c.ink,
                         fontFeatures: const [FontFeature.tabularFigures()],
@@ -176,54 +433,6 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
               ),
             ),
 
-            // Gallery Photo Picker + Studio Samples
-            SizedBox(
-              height: 60,
-              child: ListView(
-                scrollDirection: Axis.horizontal,
-                children: [
-                  GestureDetector(
-                    onTap: _pickPhoto,
-                    child: Container(
-                      width: 56,
-                      height: 56,
-                      margin: const EdgeInsets.only(right: 8),
-                      decoration: BoxDecoration(
-                        color: c.surfaceSubtle,
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                      child: Icon(Icons.add_photo_alternate_outlined,
-                          size: 22, color: c.inkSecondary),
-                    ),
-                  ),
-                  for (final (asset, _) in kSampleAssets)
-                    GestureDetector(
-                      onTap: () => setState(() => _selectedImage = asset),
-                      child: Container(
-                        width: 56,
-                        height: 56,
-                        margin: const EdgeInsets.only(right: 8),
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(
-                            color: _selectedImage == asset ? c.ink : Colors.transparent,
-                            width: 1.8,
-                          ),
-                        ),
-                        child: Opacity(
-                          opacity: _selectedImage == asset ? 1 : 0.55,
-                          child: ProductPhotoStage(
-                            imageUrl: asset,
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 16),
-
             // Clean Grouped Fields
             Container(
               decoration: BoxDecoration(
@@ -232,8 +441,24 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
               ),
               child: Column(
                 children: [
-                  _inputRow(c, '名称', _nameCtrl, hint: '例如 MacBook Pro', divider: false),
-                  _inputRow(c, '品牌', _brandCtrl, hint: '可选'),
+                  _inputRow(
+                    c,
+                    '名称',
+                    _nameCtrl,
+                    hint: '拍照自动识别，或手动输入',
+                    divider: false,
+                    trailing: TextButton(
+                      style: TextButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      onPressed: _aiWorking ? null : _redrawFromText,
+                      child: Text('手绘',
+                          style: TextStyle(fontSize: 12, color: c.inkSecondary)),
+                    ),
+                  ),
+                  _inputRow(c, '品牌', _brandCtrl, hint: '自动识别或选填'),
                   _dropdownRow(c),
                   _inputRow(c, '房间', _roomCtrl, hint: '书房 / 客厅 / 卧室'),
                   _inputRow(c, '位置', _containerCtrl, hint: '桌面 / 防潮箱 / 抽屉'),
@@ -243,14 +468,16 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
                       height: 46,
                       padding: const EdgeInsets.symmetric(horizontal: 14),
                       decoration: BoxDecoration(
-                        border: Border(top: BorderSide(color: c.hairline, width: 0.6)),
+                        border: Border(
+                            top: BorderSide(color: c.hairline, width: 0.6)),
                       ),
                       child: Row(
                         children: [
                           SizedBox(
-                            width: 56,
+                            width: 52,
                             child: Text('日期',
-                                style: TextStyle(fontSize: 13.5, color: c.inkTertiary)),
+                                style: TextStyle(
+                                    fontSize: 13.5, color: c.inkTertiary)),
                           ),
                           Expanded(
                             child: Text(
@@ -259,7 +486,9 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
                               style: TextStyle(
                                 fontSize: 14,
                                 color: c.ink,
-                                fontFeatures: const [FontFeature.tabularFigures()],
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures()
+                                ],
                               ),
                             ),
                           ),
@@ -267,11 +496,26 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
                       ),
                     ),
                   ),
-                  _inputRow(c, '备注', _noteCtrl, hint: '物志随笔（可选）'),
+                  _inputRow(c, '随笔', _noteCtrl, hint: '物志描述（可选）'),
                 ],
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  Widget _miniToggle(
+      GuiwuColors c, String label, bool selected, VoidCallback onTap) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 12.5,
+          fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+          color: selected ? c.ink : c.inkTertiary,
         ),
       ),
     );
@@ -283,18 +527,21 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
     TextEditingController ctrl, {
     required String hint,
     bool divider = true,
+    Widget? trailing,
   }) {
     return Container(
       height: 46,
       padding: const EdgeInsets.symmetric(horizontal: 14),
       decoration: divider
-          ? BoxDecoration(border: Border(top: BorderSide(color: c.hairline, width: 0.6)))
+          ? BoxDecoration(
+              border: Border(top: BorderSide(color: c.hairline, width: 0.6)))
           : null,
       child: Row(
         children: [
           SizedBox(
-            width: 56,
-            child: Text(label, style: TextStyle(fontSize: 13.5, color: c.inkTertiary)),
+            width: 52,
+            child: Text(label,
+                style: TextStyle(fontSize: 13.5, color: c.inkTertiary)),
           ),
           Expanded(
             child: TextField(
@@ -303,12 +550,16 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
               style: TextStyle(fontSize: 14, color: c.ink),
               decoration: InputDecoration(
                 hintText: hint,
-                hintStyle: TextStyle(fontSize: 13.5, color: c.inkTertiary),
+                hintStyle: TextStyle(fontSize: 13, color: c.inkTertiary),
                 border: InputBorder.none,
                 isDense: true,
               ),
             ),
           ),
+          if (trailing != null) ...[
+            const SizedBox(width: 4),
+            trailing,
+          ],
         ],
       ),
     );
@@ -324,8 +575,9 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
       child: Row(
         children: [
           SizedBox(
-            width: 56,
-            child: Text('品类', style: TextStyle(fontSize: 13.5, color: c.inkTertiary)),
+            width: 52,
+            child: Text('品类',
+                style: TextStyle(fontSize: 13.5, color: c.inkTertiary)),
           ),
           Expanded(
             child: DropdownButtonHideUnderline(

@@ -21,7 +21,7 @@ func setupTestServer(t *testing.T, token string) http.Handler {
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	store := repository.New(conn)
-	h := api.NewHandler(store, t.TempDir())
+	h := api.NewHandler(store, t.TempDir(), t.TempDir())
 	return api.NewRouter(h, token, t.TempDir())
 }
 
