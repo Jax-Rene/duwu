@@ -2,9 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../data/services/api_client.dart';
+import '../../../data/services/update_service.dart';
 import '../../core/theme.dart';
 import '../../core/widgets.dart';
 import '../app_view_model.dart';
+import 'update_sheet.dart';
 
 class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key, required this.vm});
@@ -18,14 +20,29 @@ class SettingsPage extends StatefulWidget {
 class _SettingsPageState extends State<SettingsPage> {
   late final TextEditingController _urlCtrl;
   late final TextEditingController _tokenCtrl;
+  final _updateService = UpdateService();
+
   String? _statusMsg;
   bool _testing = false;
+  bool _checkingUpdate = false;
+  String _currentVersion = kFallbackAppVersion;
 
   @override
   void initState() {
     super.initState();
-    _urlCtrl = TextEditingController(text: widget.vm.serverConfig.baseUrl);
+    final initialUrl = widget.vm.serverConfig.baseUrl.isEmpty
+        ? kDefaultUpdateServer
+        : widget.vm.serverConfig.baseUrl;
+    _urlCtrl = TextEditingController(text: initialUrl);
     _tokenCtrl = TextEditingController(text: widget.vm.serverConfig.apiToken);
+    _loadMeta();
+  }
+
+  Future<void> _loadMeta() async {
+    final meta = await _updateService.getAppMeta();
+    if (mounted) {
+      setState(() => _currentVersion = meta.version);
+    }
   }
 
   @override
@@ -59,6 +76,39 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
+  Future<void> _manualCheckUpdate() async {
+    if (_checkingUpdate) return;
+    setState(() => _checkingUpdate = true);
+    try {
+      final update = await _updateService.checkForUpdate(
+        configuredServerUrl: widget.vm.serverConfig.baseUrl,
+        ignoreSkipped: true,
+      );
+      if (!mounted) return;
+      if (update == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('当前已是最新版本 v$_currentVersion')),
+        );
+      } else {
+        await showAppUpdateSheet(
+          context,
+          info: update,
+          updateService: _updateService,
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _checkingUpdate = false);
+    }
+  }
+
+  Future<void> _pasteToken() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final txt = data?.text?.trim() ?? '';
+    if (txt.isNotEmpty) {
+      setState(() => _tokenCtrl.text = txt);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = context.g;
@@ -68,14 +118,19 @@ class _SettingsPageState extends State<SettingsPage> {
       backgroundColor: c.canvas,
       appBar: AppBar(
         backgroundColor: c.canvas,
-        title: const Text('自托管与数据', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w500)),
+        title: const Text(
+          '自托管与数据',
+          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w500),
+        ),
         centerTitle: true,
       ),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(20, 12, 20, 40),
         children: [
-          Text('个人服务器同步（Go + SQLite）',
-              style: TextStyle(fontSize: 12.5, color: c.inkTertiary)),
+          Text(
+            '个人服务器同步（Go + SQLite）',
+            style: TextStyle(fontSize: 12.5, color: c.inkTertiary),
+          ),
           const SizedBox(height: 8),
           HairlineCard(
             radius: 18,
@@ -87,7 +142,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   controller: _urlCtrl,
                   decoration: InputDecoration(
                     labelText: '服务器地址',
-                    hintText: 'https://guiwu.yourdomain.com 或 http://192.168.1.10:8080',
+                    hintText: 'https://guiwu.jaxrene.dev',
                     filled: true,
                     fillColor: c.surfaceSubtle,
                     border: OutlineInputBorder(
@@ -104,6 +159,12 @@ class _SettingsPageState extends State<SettingsPage> {
                     labelText: 'API Token (GUIWU_API_TOKEN)',
                     filled: true,
                     fillColor: c.surfaceSubtle,
+                    suffixIcon: IconButton(
+                      icon: Icon(Icons.content_paste_rounded,
+                          size: 18, color: c.inkSecondary),
+                      tooltip: '粘贴剪贴板 Token',
+                      onPressed: _pasteToken,
+                    ),
                     border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(12),
                       borderSide: BorderSide.none,
@@ -127,9 +188,32 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
                 if (_statusMsg != null) ...[
                   const SizedBox(height: 10),
-                  Text(_statusMsg!,
-                      style: TextStyle(fontSize: 12.5, color: c.inkSecondary)),
+                  Text(
+                    _statusMsg!,
+                    style: TextStyle(fontSize: 12.5, color: c.inkSecondary),
+                  ),
                 ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 24),
+
+          Text('版本与更新', style: TextStyle(fontSize: 12.5, color: c.inkTertiary)),
+          const SizedBox(height: 8),
+          HairlineCard(
+            radius: 18,
+            child: Column(
+              children: [
+                SpecRow(
+                  label: '当前版本',
+                  value: 'v$_currentVersion',
+                  showDivider: false,
+                ),
+                SpecRow(
+                  label: '检查更新（自动加速下载安装）',
+                  value: _checkingUpdate ? '正在检查...' : '立即检查',
+                  onTap: _manualCheckUpdate,
+                ),
               ],
             ),
           ),

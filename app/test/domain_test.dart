@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:guiwu_app/data/services/update_service.dart';
 import 'package:guiwu_app/domain/models/item.dart';
 import 'package:guiwu_app/domain/models/wish.dart';
 
@@ -59,6 +60,16 @@ void main() {
       expect(wish.isReady(ref), isTrue);
       expect(wish.progress(ref), 1.0);
       expect(wish.estimatedDailyCost, closeTo(20.0, 0.01));
+    });
+  });
+
+  group('isNewerSemver', () {
+    test('compares semantic versions accurately', () {
+      expect(isNewerSemver('0.2.0', '0.1.0'), isTrue);
+      expect(isNewerSemver('v0.2.1', '0.2.0'), isTrue);
+      expect(isNewerSemver('0.2.0', '0.2.0'), isFalse);
+      expect(isNewerSemver('0.1.9', '0.2.0'), isFalse);
+      expect(isNewerSemver('1.0.0', '0.9.9'), isTrue);
     });
   });
 }

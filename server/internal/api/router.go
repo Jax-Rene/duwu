@@ -12,6 +12,12 @@ func NewRouter(h *Handler, apiToken, uploadDir string) http.Handler {
 	// Public health probe for Docker / Reverse Proxy
 	mux.HandleFunc("GET /healthz", h.Health)
 
+	// Public Android App self-update endpoints (proxied & cached from GitHub Releases)
+	updater := NewUpdateProxy()
+	mux.HandleFunc("GET /app-update/latest", updater.LatestJSON)
+	mux.HandleFunc("GET /app-update/latest.apk", updater.LatestAPK)
+	mux.HandleFunc("GET /app-update/download/{tag}/{file}", updater.DownloadAPK)
+
 	// Static uploaded product photos (immutable content-addressed filenames)
 	fileServer := http.FileServer(http.Dir(uploadDir))
 	mux.Handle("GET /uploads/", http.StripPrefix("/uploads/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

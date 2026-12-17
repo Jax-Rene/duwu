@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 
+import '../../../data/services/update_service.dart';
 import '../../core/theme.dart';
 import '../app_view_model.dart';
 import '../items/add_item_sheet.dart';
 import '../items/items_page.dart';
+import '../settings/update_sheet.dart';
 import '../spaces/spaces_page.dart';
 import '../stats/stats_page.dart';
 import '../wish/wish_page.dart';
@@ -19,6 +21,26 @@ class HomeShell extends StatefulWidget {
 
 class _HomeShellState extends State<HomeShell> {
   int _index = 0;
+  final _updateService = UpdateService();
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _silentCheckUpdate());
+  }
+
+  Future<void> _silentCheckUpdate() async {
+    final update = await _updateService.checkForUpdate(
+      configuredServerUrl: widget.vm.serverConfig.baseUrl,
+    );
+    if (update != null && mounted) {
+      await showAppUpdateSheet(
+        context,
+        info: update,
+        updateService: _updateService,
+      );
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
