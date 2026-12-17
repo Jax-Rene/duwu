@@ -1,6 +1,6 @@
-# Server runtime data
-data/
-server/data/
+# Server runtime data (anchored to repo root so app/lib/data/ is never ignored)
+/data/
+/server/data/
 *.db
 *.db-wal
 *.db-shm

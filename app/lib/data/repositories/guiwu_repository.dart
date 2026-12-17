@@ -1,0 +1,258 @@
+import 'dart:convert';
+import 'dart:io';
+
+import '../../domain/models/item.dart';
+import '../../domain/models/wish.dart';
+import '../services/api_client.dart';
+import '../services/local_storage.dart';
+
+/// Offline-first Single Source of Truth repository.
+/// Always writes locally immediately for 0ms native feel, and syncs to the
+/// user's self-hosted Go server when configured.
+class GuiwuRepository {
+  GuiwuRepository({
+    required this.storage,
+    required this.apiClient,
+  });
+
+  final LocalStorageService storage;
+  final ApiClient apiClient;
+
+  GuiwuSnapshot _snapshot = const GuiwuSnapshot(
+    items: [],
+    wishes: [],
+    savedAmount: 0,
+    resistedCount: 0,
+  );
+  ServerConfig _serverConfig = const ServerConfig();
+  bool _darkMode = false;
+
+  GuiwuSnapshot get snapshot => _snapshot;
+  ServerConfig get serverConfig => _serverConfig;
+  bool get darkMode => _darkMode;
+
+  Future<void> init() async {
+    _snapshot = await storage.loadSnapshot();
+    _serverConfig = await storage.loadServerConfig();
+    _darkMode = await storage.loadDarkMode();
+  }
+
+  Future<void> setDarkMode(bool dark) async {
+    _darkMode = dark;
+    await storage.saveDarkMode(dark);
+  }
+
+  Future<void> saveServerConfig(ServerConfig config) async {
+    _serverConfig = config;
+    await storage.saveServerConfig(config);
+  }
+
+  Future<bool> testConnection(ServerConfig config) => apiClient.checkHealth(config);
+
+  /// Pulls latest snapshot from self-hosted server; if server is empty, pushes local items up.
+  Future<void> syncWithServer() async {
+    if (!_serverConfig.isConfigured) return;
+    final remote = await apiClient.fetchSnapshot(_serverConfig);
+    if (remote.items.isEmpty && remote.wishes.isEmpty && _snapshot.items.isNotEmpty) {
+      _snapshot = await apiClient.importSnapshot(_serverConfig, _snapshot);
+    } else {
+      _snapshot = remote;
+    }
+    await storage.saveSnapshot(_snapshot);
+  }
+
+  Future<String?> uploadPhoto(File file) async {
+    if (!_serverConfig.isConfigured) {
+      return 'file:${file.path}';
+    }
+    try {
+      return await apiClient.uploadImage(_serverConfig, file);
+    } catch (_) {
+      return 'file:${file.path}';
+    }
+  }
+
+  Future<void> upsertItem(AssetItem item) async {
+    final items = List<AssetItem>.from(_snapshot.items);
+    final idx = items.indexWhere((e) => e.id == item.id);
+    if (idx >= 0) {
+      items[idx] = item;
+    } else {
+      items.insert(0, item);
+    }
+    _snapshot = GuiwuSnapshot(
+      items: items,
+      wishes: _snapshot.wishes,
+      savedAmount: _snapshot.savedAmount,
+      resistedCount: _snapshot.resistedCount,
+    );
+    await storage.saveSnapshot(_snapshot);
+
+    if (_serverConfig.isConfigured) {
+      try {
+        await apiClient.upsertItem(_serverConfig, item);
+      } catch (_) {}
+    }
+  }
+
+  Future<void> addExtra(String itemId, ItemExtra extra) async {
+    final items = _snapshot.items.map((it) {
+      if (it.id != itemId) return it;
+      return it.copyWith(extras: [...it.extras, extra]);
+    }).toList();
+    _snapshot = GuiwuSnapshot(
+      items: items,
+      wishes: _snapshot.wishes,
+      savedAmount: _snapshot.savedAmount,
+      resistedCount: _snapshot.resistedCount,
+    );
+    await storage.saveSnapshot(_snapshot);
+
+    if (_serverConfig.isConfigured) {
+      try {
+        await apiClient.addExtra(_serverConfig, itemId, extra);
+      } catch (_) {}
+    }
+  }
+
+  Future<void> retireItem(
+    String itemId, {
+    required double recovered,
+    required String reason,
+    required String retiredDate,
+  }) async {
+    final items = _snapshot.items.map((it) {
+      if (it.id != itemId) return it;
+      return it.copyWith(
+        status: ItemStatus.retired,
+        recovered: recovered,
+        retiredReason: reason,
+        retiredDate: retiredDate,
+      );
+    }).toList();
+    _snapshot = GuiwuSnapshot(
+      items: items,
+      wishes: _snapshot.wishes,
+      savedAmount: _snapshot.savedAmount,
+      resistedCount: _snapshot.resistedCount,
+    );
+    await storage.saveSnapshot(_snapshot);
+
+    if (_serverConfig.isConfigured) {
+      try {
+        await apiClient.retireItem(
+          _serverConfig,
+          itemId,
+          recovered: recovered,
+          reason: reason,
+          retiredDate: retiredDate,
+        );
+      } catch (_) {}
+    }
+  }
+
+  Future<void> deleteItem(String itemId) async {
+    final items = _snapshot.items.where((it) => it.id != itemId).toList();
+    _snapshot = GuiwuSnapshot(
+      items: items,
+      wishes: _snapshot.wishes,
+      savedAmount: _snapshot.savedAmount,
+      resistedCount: _snapshot.resistedCount,
+    );
+    await storage.saveSnapshot(_snapshot);
+
+    if (_serverConfig.isConfigured) {
+      try {
+        await apiClient.deleteItem(_serverConfig, itemId);
+      } catch (_) {}
+    }
+  }
+
+  Future<void> addWish(WishItem wish) async {
+    final wishes = [wish, ..._snapshot.wishes];
+    _snapshot = GuiwuSnapshot(
+      items: _snapshot.items,
+      wishes: wishes,
+      savedAmount: _snapshot.savedAmount,
+      resistedCount: _snapshot.resistedCount,
+    );
+    await storage.saveSnapshot(_snapshot);
+
+    if (_serverConfig.isConfigured) {
+      try {
+        await apiClient.upsertWish(_serverConfig, wish);
+      } catch (_) {}
+    }
+  }
+
+  Future<void> abandonWish(String wishId) async {
+    final target = _snapshot.wishes.where((w) => w.id == wishId).firstOrNull;
+    if (target == null) return;
+    final wishes = _snapshot.wishes.where((w) => w.id != wishId).toList();
+    _snapshot = GuiwuSnapshot(
+      items: _snapshot.items,
+      wishes: wishes,
+      savedAmount: _snapshot.savedAmount + target.price,
+      resistedCount: _snapshot.resistedCount + 1,
+    );
+    await storage.saveSnapshot(_snapshot);
+
+    if (_serverConfig.isConfigured) {
+      try {
+        await apiClient.updateWishStatus(_serverConfig, wishId, WishStatus.abandoned);
+      } catch (_) {}
+    }
+  }
+
+  Future<void> fulfillWish(String wishId, String todayStr) async {
+    final target = _snapshot.wishes.where((w) => w.id == wishId).firstOrNull;
+    if (target == null) return;
+    final wishes = _snapshot.wishes.where((w) => w.id != wishId).toList();
+    final newItem = AssetItem(
+      id: 'it_${DateTime.now().millisecondsSinceEpoch}',
+      name: target.name,
+      brand: target.brand.isEmpty ? '自选' : target.brand,
+      category: target.category,
+      price: target.price,
+      purchaseDate: todayStr,
+      status: ItemStatus.active,
+      room: '书房',
+      container: '待整理',
+      note: target.reason,
+      imageUrl: target.imageUrl,
+      channel: '心愿单转入',
+    );
+    _snapshot = GuiwuSnapshot(
+      items: [newItem, ..._snapshot.items],
+      wishes: wishes,
+      savedAmount: _snapshot.savedAmount,
+      resistedCount: _snapshot.resistedCount,
+    );
+    await storage.saveSnapshot(_snapshot);
+
+    if (_serverConfig.isConfigured) {
+      try {
+        await apiClient.updateWishStatus(_serverConfig, wishId, WishStatus.bought);
+        await apiClient.upsertItem(_serverConfig, newItem);
+      } catch (_) {}
+    }
+  }
+
+  String exportBackupJson() => const JsonEncoder.withIndent('  ').convert(_snapshot.toJson());
+
+  Future<void> importBackupJson(String rawJson) async {
+    final parsed = GuiwuSnapshot.fromJson(jsonDecode(rawJson) as Map<String, dynamic>);
+    _snapshot = parsed;
+    await storage.saveSnapshot(_snapshot);
+    if (_serverConfig.isConfigured) {
+      try {
+        await apiClient.importSnapshot(_serverConfig, _snapshot);
+      } catch (_) {}
+    }
+  }
+
+  Future<void> resetToSamples() async {
+    _snapshot = storage.createSeedSnapshot();
+    await storage.saveSnapshot(_snapshot);
+  }
+}
