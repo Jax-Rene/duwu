@@ -11,6 +11,26 @@
 
 ---
 
+## 架构概览 (Architecture)
+
+```mermaid
+flowchart LR
+    subgraph Client["Flutter Android Client (app/)"]
+        UI["UI Layer (Warm Paper / OLED)"] --> VM["MVVM Domain & Daily Amortization"]
+        VM --> Repo["Offline-First Repository"]
+        Repo --> LocalCache["Local Cache (Instant Boot)"]
+    end
+
+    Repo <-->|"REST API + Bearer Token"| API["Go API Server (server/cmd/guiwud)"]
+
+    subgraph SelfHosted["Self-Hosted Docker (~20MB)"]
+        API --> DB["Pure-Go SQLite WAL (data/guiwu.db)"]
+        API --> Uploads["Item Photos (data/uploads/)"]
+    end
+```
+
+---
+
 ## 目录结构
 
 ```text
