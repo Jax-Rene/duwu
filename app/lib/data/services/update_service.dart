@@ -7,7 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 const kDefaultUpdateServer = 'https://guiwu.jaxrene.dev';
-const kFallbackAppVersion = '0.2.2';
+const kFallbackAppVersion = '0.2.3';
 
 class AppReleaseAsset {
   const AppReleaseAsset({
