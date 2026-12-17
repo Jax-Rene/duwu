@@ -95,6 +95,47 @@ class _ItemsPageState extends State<ItemsPage> {
                                 color: c.inkTertiary,
                               ),
                             ),
+                          ] else ...[
+                            const Spacer(),
+                            GestureDetector(
+                              onTap: () => Navigator.of(context).push(
+                                CupertinoPageRoute(
+                                  builder: (_) => SettingsPage(vm: vm),
+                                ),
+                              ),
+                              behavior: HitTestBehavior.opaque,
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Container(
+                                    width: 6,
+                                    height: 6,
+                                    decoration: BoxDecoration(
+                                      color: !vm.serverConfig.isConfigured
+                                          ? c.ochre
+                                          : (vm.lastSyncError != null
+                                              ? c.crimson
+                                              : c.sage),
+                                      shape: BoxShape.circle,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 5),
+                                  Text(
+                                    !vm.serverConfig.isConfigured
+                                        ? '未连服务器 · 点击绑定'
+                                        : (vm.lastSyncError != null
+                                            ? '同步异常'
+                                            : '云端已同步'),
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: !vm.serverConfig.isConfigured
+                                          ? c.ochre
+                                          : c.inkTertiary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
                           ],
                         ],
                       ),
@@ -203,9 +244,29 @@ class _ItemsPageState extends State<ItemsPage> {
                 SliverFillRemaining(
                   hasScrollBody: false,
                   child: Center(
-                    child: Text(
-                      '暂无符合条件的物品',
-                      style: TextStyle(fontSize: 13.5, color: c.inkTertiary),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 32),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            vm.allItems.isEmpty ? '万物有归处' : '暂无符合筛选的物品',
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w500,
+                              color: c.inkSecondary,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            vm.allItems.isEmpty
+                                ? '点击右下角 + 记录你的第一件真实物品'
+                                : '试试切换上方的分类或状态筛选',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(fontSize: 12.5, color: c.inkTertiary),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 )

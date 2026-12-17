@@ -148,14 +148,11 @@ class AppViewModel extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<bool> testServer(ServerConfig cfg) => _repo.testConnection(cfg);
-
-  Future<void> saveServerConfig(ServerConfig cfg) async {
+  Future<void> verifyAndBindServer(ServerConfig cfg) async {
+    await _repo.verifyAuthAndFetch(cfg);
     await _repo.saveServerConfig(cfg);
     notifyListeners();
-    if (cfg.isConfigured) {
-      await syncNow();
-    }
+    await syncNow();
   }
 
   Future<bool> syncNow() async {
@@ -248,8 +245,8 @@ class AppViewModel extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> resetSamples() async {
-    await _repo.resetToSamples();
+  Future<void> clearLocalData() async {
+    await _repo.clearAllLocalData();
     notifyListeners();
   }
 }

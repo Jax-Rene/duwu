@@ -47,14 +47,32 @@ class GuiwuRepository {
     await storage.saveServerConfig(config);
   }
 
-  Future<bool> testConnection(ServerConfig config) => apiClient.checkHealth(config);
+  /// Verifies BOTH server reachability AND Bearer API Token validity against `/api/v1/snapshot`.
+  Future<GuiwuSnapshot> verifyAuthAndFetch(ServerConfig config) {
+    return apiClient.fetchSnapshot(config);
+  }
 
-  /// Pulls latest snapshot from self-hosted server; if server is empty, pushes local items up.
+  /// Pulls latest snapshot from self-hosted server; merges any offline user-created items first.
   Future<void> syncWithServer() async {
     if (!_serverConfig.isConfigured) return;
     final remote = await apiClient.fetchSnapshot(_serverConfig);
-    if (remote.items.isEmpty && remote.wishes.isEmpty && _snapshot.items.isNotEmpty) {
-      _snapshot = await apiClient.importSnapshot(_serverConfig, _snapshot);
+    final localRealItems =
+        _snapshot.items.where((i) => !i.id.startsWith('seed_')).toList();
+    final localRealWishes =
+        _snapshot.wishes.where((w) => !w.id.startsWith('seed_')).toList();
+
+    if (remote.items.isEmpty &&
+        remote.wishes.isEmpty &&
+        (localRealItems.isNotEmpty || localRealWishes.isNotEmpty)) {
+      _snapshot = await apiClient.importSnapshot(
+        _serverConfig,
+        GuiwuSnapshot(
+          items: localRealItems,
+          wishes: localRealWishes,
+          savedAmount: _snapshot.savedAmount,
+          resistedCount: _snapshot.resistedCount,
+        ),
+      );
     } else {
       _snapshot = remote;
     }
@@ -251,8 +269,8 @@ class GuiwuRepository {
     }
   }
 
-  Future<void> resetToSamples() async {
-    _snapshot = storage.createSeedSnapshot();
+  Future<void> clearAllLocalData() async {
+    _snapshot = storage.createEmptySnapshot();
     await storage.saveSnapshot(_snapshot);
   }
 }

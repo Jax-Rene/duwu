@@ -15,7 +15,8 @@ class ServerConfig {
   final String baseUrl;
   final String apiToken;
 
-  bool get isConfigured => baseUrl.trim().isNotEmpty;
+  bool get isConfigured =>
+      baseUrl.trim().isNotEmpty && apiToken.trim().isNotEmpty;
 
   String get normalizedBaseUrl {
     final trimmed = baseUrl.trim();
