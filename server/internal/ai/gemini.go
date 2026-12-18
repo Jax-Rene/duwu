@@ -27,7 +27,13 @@ const (
 
 var (
 	ErrNotConfigured = errors.New("GEMINI_API_KEY is not configured")
-	imageFallbacks   = []string{
+	visionFallbacks  = []string{
+		"gemini-4-hydrogen",
+		"gemini-3.5-flash-lite",
+		"gemini-3-flash-preview",
+		"gemini-3.1-flash-lite-preview",
+	}
+	imageFallbacks = []string{
 		"gemini-nano-banana-3",
 		"gemini-nano-banana-2.1",
 		"gemini-3.1-flash-lite-image",
@@ -211,18 +217,19 @@ func (s *Service) RecognizeAndIllustrate(ctx context.Context, imgBytes []byte, m
 	imgB64 := base64.StdEncoding.EncodeToString(imgBytes)
 
 	var (
-		wg            sync.WaitGroup
-		recItem       RecognizedItem
-		recErr        error
-		stickerURL    string
-		imageModelHit string
-		stickerErr    error
+		wg             sync.WaitGroup
+		recItem        RecognizedItem
+		visionModelHit string
+		recErr         error
+		stickerURL     string
+		imageModelHit  string
+		stickerErr     error
 	)
 
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		recItem, recErr = s.recognizeItem(ctx, cfg, imgB64, mimeType)
+		recItem, visionModelHit, recErr = s.recognizeItem(ctx, cfg, imgB64, mimeType)
 	}()
 	go func() {
 		defer wg.Done()
@@ -237,21 +244,24 @@ func (s *Service) RecognizeAndIllustrate(ctx context.Context, imgBytes []byte, m
 	wg.Wait()
 
 	if recErr != nil && stickerErr != nil {
-		return RecognizeResult{}, fmt.Errorf("vision: %v; sticker: %v", recErr, stickerErr)
+		return RecognizeResult{}, fmt.Errorf("vision: %s; sticker: %s", friendlyAIError(recErr), friendlyAIError(stickerErr))
 	}
 
+	if visionModelHit == "" {
+		visionModelHit = cfg.VisionModel
+	}
 	res := RecognizeResult{
 		Item:           recItem,
 		StickerURL:     stickerURL,
 		OriginalURL:    origURL,
-		VisionModel:    cfg.VisionModel,
+		VisionModel:    visionModelHit,
 		ImageModelUsed: imageModelHit,
 	}
 	if recErr != nil {
-		res.Warning = "物品文字识别失败，请手动补充名称：" + recErr.Error()
+		res.Warning = "物品文字识别失败，请手动补充名称：" + friendlyAIError(recErr)
 	} else if stickerErr != nil {
 		res.StickerURL = origURL
-		res.Warning = "手绘贴图生成失败，已暂用原图：" + stickerErr.Error()
+		res.Warning = "已自动识别物品信息；" + friendlyAIError(stickerErr)
 	}
 	return res, nil
 }
@@ -268,7 +278,7 @@ func (s *Service) GenerateStickerFromText(ctx context.Context, name, brand, cate
 	}
 	imgBytes, mimeType, modelUsed, err := s.generateHandDrawnSticker(ctx, cfg, "", "", desc)
 	if err != nil {
-		return "", "", err
+		return "", "", errors.New(friendlyAIError(err))
 	}
 	url, err := s.saveUploadBytes(imgBytes, extFromMime(mimeType))
 	if err != nil {
@@ -338,10 +348,25 @@ func (s *Service) postInteraction(ctx context.Context, cfg Config, payload map[s
 	return &parsed, resp.StatusCode, nil
 }
 
-func (s *Service) recognizeItem(ctx context.Context, cfg Config, imgB64, mimeType string) (RecognizedItem, error) {
+func friendlyAIError(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := err.Error()
+	lower := strings.ToLower(msg)
+	if strings.Contains(lower, "free tier") && strings.Contains(lower, "limit: 0") {
+		return "手绘贴纸暂未生成（已保留原图）：当前 Gemini API Key 处于 Free Tier，生图配额为 0。前往 aistudio.google.com/rate-limit 绑定结算账号开启 Tier 1 后即可自动生成手绘贴纸。"
+	}
+	if strings.Contains(lower, "service_unavailable") || strings.Contains(lower, "high demand") {
+		return "Gemini 模型当前高负载，请稍后重试。"
+	}
+	return msg
+}
+
+func (s *Service) recognizeItem(ctx context.Context, cfg Config, imgB64, mimeType string) (RecognizedItem, string, error) {
 	prompt := `你是一个极简个人资产收纳应用「归物」的视觉识别助手。
 请仔细识别这张照片中的核心物品（如果是电商订单或商品截图，请直接提取截图中的商品名、品牌和价格），返回严格 JSON：
-- name: 简洁准确的中文物品名称（尽量包含具体型号，如 "Sony WH-1000XM5 耳机" 或 "手冲陶瓷滤杯"，不超过 18 字）
+- name: 简洁准确的中文物品名称（尽量包含具体型号，如 "Lumix S5II 微单相机" 或 "Sony WH-1000XM5 耳机"，不超过 18 字）
 - brand: 品牌名（不确定时写 "自选"）
 - category: 必须严格从 ["数码", "摄影", "家居", "穿戴", "生活", "出行"] 中选一个
 - estimatedPrice: 合理的人民币参考价（纯数字，如 1299；如果是订单截图请提取真实价格）
@@ -349,79 +374,97 @@ func (s *Service) recognizeItem(ctx context.Context, cfg Config, imgB64, mimeTyp
 - container: 推荐具体位置（如 "桌面", "防潮箱", "床头柜", "通勤包", "咖啡角"）
 - note: 一句简短克制的物志描述（15-28 字，不要营销腔，无 emoji）`
 
-	payload := map[string]any{
-		"model": cfg.VisionModel,
-		"store": false,
-		"input": []map[string]any{
-			{
-				"type":      "image",
-				"mime_type": mimeType,
-				"data":      imgB64,
-			},
-			{
-				"type": "text",
-				"text": prompt,
-			},
-		},
-		"response_format": map[string]any{
-			"type":      "text",
-			"mime_type": "application/json",
-			"schema": map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"name":           map[string]any{"type": "string"},
-					"brand":          map[string]any{"type": "string"},
-					"category":       map[string]any{"type": "string", "enum": []string{"数码", "摄影", "家居", "穿戴", "生活", "出行"}},
-					"estimatedPrice": map[string]any{"type": "number"},
-					"room":           map[string]any{"type": "string"},
-					"container":      map[string]any{"type": "string"},
-					"note":           map[string]any{"type": "string"},
+	candidates := []string{cfg.VisionModel}
+	for _, fb := range visionFallbacks {
+		if fb != cfg.VisionModel {
+			candidates = append(candidates, fb)
+		}
+	}
+
+	var lastErr error
+	for _, modelName := range candidates {
+		payload := map[string]any{
+			"model": modelName,
+			"store": false,
+			"input": []map[string]any{
+				{
+					"type":      "image",
+					"mime_type": mimeType,
+					"data":      imgB64,
 				},
-				"required": []string{"name", "brand", "category", "estimatedPrice", "room", "container", "note"},
+				{
+					"type": "text",
+					"text": prompt,
+				},
 			},
-		},
+			"response_format": map[string]any{
+				"type":      "text",
+				"mime_type": "application/json",
+				"schema": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"name":           map[string]any{"type": "string"},
+						"brand":          map[string]any{"type": "string"},
+						"category":       map[string]any{"type": "string", "enum": []string{"数码", "摄影", "家居", "穿戴", "生活", "出行"}},
+						"estimatedPrice": map[string]any{"type": "number"},
+						"room":           map[string]any{"type": "string"},
+						"container":      map[string]any{"type": "string"},
+						"note":           map[string]any{"type": "string"},
+					},
+					"required": []string{"name", "brand", "category", "estimatedPrice", "room", "container", "note"},
+				},
+			},
+		}
+
+		attemptCtx, cancel := context.WithTimeout(ctx, 22*time.Second)
+		resp, _, err := s.postInteraction(attemptCtx, cfg, payload)
+		cancel()
+		if err != nil {
+			lastErr = fmt.Errorf("%s: %w", modelName, err)
+			continue
+		}
+
+		text := extractOutputText(resp)
+		if text == "" {
+			lastErr = fmt.Errorf("%s: empty vision response", modelName)
+			continue
+		}
+		text = strings.TrimSpace(text)
+		text = strings.TrimPrefix(text, "```json")
+		text = strings.TrimPrefix(text, "```")
+		text = strings.TrimSuffix(text, "```")
+		text = strings.TrimSpace(text)
+
+		var item RecognizedItem
+		if err := json.Unmarshal([]byte(text), &item); err != nil {
+			lastErr = fmt.Errorf("%s parse vision json: %w", modelName, err)
+			continue
+		}
+		if item.Category == "" {
+			item.Category = "生活"
+		}
+		if item.Room == "" {
+			item.Room = "书房"
+		}
+		return item, modelName, nil
 	}
 
-	resp, _, err := s.postInteraction(ctx, cfg, payload)
-	if err != nil {
-		return RecognizedItem{}, err
-	}
-
-	text := extractOutputText(resp)
-	if text == "" {
-		return RecognizedItem{}, errors.New("empty vision response")
-	}
-	text = strings.TrimSpace(text)
-	text = strings.TrimPrefix(text, "```json")
-	text = strings.TrimPrefix(text, "```")
-	text = strings.TrimSuffix(text, "```")
-	text = strings.TrimSpace(text)
-
-	var item RecognizedItem
-	if err := json.Unmarshal([]byte(text), &item); err != nil {
-		return RecognizedItem{}, fmt.Errorf("parse vision json: %w", err)
-	}
-	if item.Category == "" {
-		item.Category = "生活"
-	}
-	if item.Room == "" {
-		item.Room = "书房"
-	}
-	return item, nil
+	return RecognizedItem{}, "", lastErr
 }
 
 func (s *Service) generateHandDrawnSticker(ctx context.Context, cfg Config, imgB64, mimeType, textSubject string) ([]byte, string, string, error) {
 	var prompt string
 	if imgB64 != "" {
-		prompt = `Transform the single main physical object in this photo into an exquisite, minimalist hand-drawn illustration sticker in Japanese zakka / Hobonichi journal / MUJI watercolor-and-fineliner style.
-Use delicate warm charcoal ink outlines with soft, natural, understated mineral watercolor washes and gentle paper-grain texture. Faithfully preserve the exact silhouette, proportions, materials, and signature color details of the object in the photo.
-Remove the entire original background and any hands/clutter. Place ONLY the single isolated object centered cleanly with generous 22% empty margin on all four sides on a completely flat, solid, uniform warm rice-paper background (#F3F3F1) with a whisper-soft hand-painted contact shadow directly beneath the object.
-No text, no labels, no sticker die-cut white outline, no borders, no frames.`
+		prompt = `Transform the single main physical object in this photo into a charming die-cut vinyl sticker illustration.
+Art style: bold, crisp dark charcoal hand-inked outlines with clean, vibrant cel-shaded flat gouache color blocks and crisp graphic highlights and shadows, slightly stylized illustrated proportions while faithfully preserving the object's exact silhouette, signature colors, textures, markings, and accessories from the photo.
+Remove the entire original background, shelves, bags, hands, and clutter — isolate ONLY the single main physical object itself (do not add people, extra props, or watermarks).
+Wrap the isolated illustrated object in a clean, uniform thick white die-cut vinyl sticker border (#FFFFFF) with a crisp subtle outer gray-green edge shadow so it looks like a tactile peel-and-stick die-cut sticker.
+Center the die-cut sticker cleanly with generous 18% empty margin on all four sides against a completely flat, solid, uniform soft off-white background (#F3F3F1). No text overlays, no watermarks.`
 	} else {
-		prompt = fmt.Sprintf(`Draw a single exquisite, minimalist hand-drawn illustration sticker of "%s" in Japanese zakka / Hobonichi journal / MUJI watercolor-and-fineliner style.
-Use delicate warm charcoal ink outlines with soft, understated mineral watercolor shading and gentle paper texture, drawn from a clean 3/4 product perspective.
-Center ONLY the single isolated object with generous 22%% empty margin on all four sides on a completely flat, solid, uniform warm rice-paper background (#F3F3F1) with a whisper-soft watercolor contact shadow underneath.
-No text, no labels, no borders, no frames, no clutter.`, textSubject)
+		prompt = fmt.Sprintf(`Draw a single charming die-cut vinyl sticker illustration of "%s" from a clean 3/4 product perspective.
+Art style: bold, crisp dark charcoal hand-inked outlines with clean, vibrant cel-shaded flat gouache color blocks and crisp graphic highlights and shadows, charming slightly stylized illustrated proportions.
+Wrap the isolated illustrated object in a clean, uniform thick white die-cut vinyl sticker border (#FFFFFF) with a crisp subtle outer gray-green edge shadow so it looks like a tactile peel-and-stick die-cut sticker.
+Center the die-cut sticker cleanly with generous 18%% empty margin on all four sides against a completely flat, solid, uniform soft off-white background (#F3F3F1). No text overlays, no watermarks, no extra clutter.`, textSubject)
 	}
 
 	// Build prioritized candidate list starting with configured model, then automatic fallbacks
