@@ -7,20 +7,20 @@ import '../../domain/models/wish.dart';
 import 'api_client.dart';
 
 class LocalStorageService {
-  static const _kSnapshot = 'guiwu_snapshot_v1';
-  static const _kPurgedMockV2 = 'guiwu_purged_mock_v2';
-  static const _kServerUrl = 'guiwu_server_url';
-  static const _kApiToken = 'guiwu_api_token';
-  static const _kDarkMode = 'guiwu_dark_mode';
+  static const _kSnapshot = 'duwu_snapshot_v1';
+  static const _kPurgedMockV2 = 'duwu_purged_mock_v2';
+  static const _kServerUrl = 'duwu_server_url';
+  static const _kApiToken = 'duwu_api_token';
+  static const _kDarkMode = 'duwu_dark_mode';
 
-  Future<GuiwuSnapshot> loadSnapshot() async {
+  Future<DuwuSnapshot> loadSnapshot() async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_kSnapshot);
     final purgedMock = prefs.getBool(_kPurgedMockV2) ?? false;
 
     if (raw != null && raw.isNotEmpty) {
       try {
-        var snap = GuiwuSnapshot.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+        var snap = DuwuSnapshot.fromJson(jsonDecode(raw) as Map<String, dynamic>);
         // Automatically strip legacy built-in demo/mock seed_* records once on upgrade
         if (!purgedMock) {
           final realItems =
@@ -29,7 +29,7 @@ class LocalStorageService {
               snap.wishes.where((w) => !w.id.startsWith('seed_')).toList();
           final hadMock = realItems.length != snap.items.length ||
               realWishes.length != snap.wishes.length;
-          snap = GuiwuSnapshot(
+          snap = DuwuSnapshot(
             items: realItems,
             wishes: realWishes,
             savedAmount: hadMock && realWishes.isEmpty ? 0 : snap.savedAmount,
@@ -43,7 +43,7 @@ class LocalStorageService {
     }
 
     await prefs.setBool(_kPurgedMockV2, true);
-    const empty = GuiwuSnapshot(
+    const empty = DuwuSnapshot(
       items: [],
       wishes: [],
       savedAmount: 0,
@@ -53,7 +53,7 @@ class LocalStorageService {
     return empty;
   }
 
-  Future<void> saveSnapshot(GuiwuSnapshot snapshot) async {
+  Future<void> saveSnapshot(DuwuSnapshot snapshot) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kSnapshot, jsonEncode(snapshot.toJson()));
   }
@@ -82,8 +82,8 @@ class LocalStorageService {
     await prefs.setBool(_kDarkMode, isDark);
   }
 
-  GuiwuSnapshot createEmptySnapshot() {
-    return const GuiwuSnapshot(
+  DuwuSnapshot createEmptySnapshot() {
+    return const DuwuSnapshot(
       items: <AssetItem>[],
       wishes: <WishItem>[],
       savedAmount: 0,

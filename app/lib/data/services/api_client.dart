@@ -113,7 +113,7 @@ class ApiClient {
     return res.statusCode == 200;
   }
 
-  Future<GuiwuSnapshot> fetchSnapshot(ServerConfig cfg) async {
+  Future<DuwuSnapshot> fetchSnapshot(ServerConfig cfg) async {
     final res = await _client
         .get(
           Uri.parse('${cfg.normalizedBaseUrl}/api/v1/snapshot'),
@@ -121,7 +121,7 @@ class ApiClient {
         )
         .timeout(_timeout);
     _ensureOk(res);
-    return GuiwuSnapshot.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
+    return DuwuSnapshot.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
   }
 
   Future<AssetItem> upsertItem(ServerConfig cfg, AssetItem item) async {
@@ -294,7 +294,7 @@ class ApiClient {
     return body['stickerUrl'] as String? ?? '';
   }
 
-  Future<GuiwuSnapshot> importSnapshot(ServerConfig cfg, GuiwuSnapshot snap) async {
+  Future<DuwuSnapshot> importSnapshot(ServerConfig cfg, DuwuSnapshot snap) async {
     final res = await _client
         .post(
           Uri.parse('${cfg.normalizedBaseUrl}/api/v1/backup/import'),
@@ -303,7 +303,7 @@ class ApiClient {
         )
         .timeout(const Duration(seconds: 15));
     _ensureOk(res);
-    return GuiwuSnapshot.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
+    return DuwuSnapshot.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
   }
 
   void _ensureOk(http.Response res) {

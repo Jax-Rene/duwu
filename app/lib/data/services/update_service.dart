@@ -6,8 +6,8 @@ import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
-const kDefaultUpdateServer = 'https://guiwu.jaxrene.dev';
-const kFallbackAppVersion = '0.3.0';
+const kDefaultUpdateServer = 'https://duwu.jaxrene.dev';
+const kFallbackAppVersion = '0.4.0';
 
 class AppReleaseAsset {
   const AppReleaseAsset({
@@ -82,8 +82,8 @@ bool isNewerSemver(String remoteRaw, String localRaw) {
 class UpdateService {
   UpdateService({http.Client? client}) : _client = client ?? http.Client();
 
-  static const _channel = MethodChannel('com.guiwu.app/installer');
-  static const _kSkippedVersion = 'guiwu_skipped_version';
+  static const _channel = MethodChannel('com.duwu.app/installer');
+  static const _kSkippedVersion = 'duwu_skipped_version';
 
   final http.Client _client;
 
@@ -131,7 +131,7 @@ class UpdateService {
         ? configuredServerUrl.trim().replaceAll(RegExp(r'/+$'), '')
         : kDefaultUpdateServer;
 
-    AppUpdateInfo? remote = await _fetchFromGuiwuProxy(base, meta.abi);
+    AppUpdateInfo? remote = await _fetchFromDuwuProxy(base, meta.abi);
     remote ??= await _fetchFromGitHubDirect(meta.abi);
 
     if (remote == null) return null;
@@ -140,7 +140,7 @@ class UpdateService {
     return remote;
   }
 
-  Future<AppUpdateInfo?> _fetchFromGuiwuProxy(String base, String abi) async {
+  Future<AppUpdateInfo?> _fetchFromDuwuProxy(String base, String abi) async {
     try {
       final res = await _client
           .get(Uri.parse('$base/app-update/latest'))
@@ -162,7 +162,7 @@ class UpdateService {
         tagName: tag,
         title: (body['title'] as String?)?.isNotEmpty == true
             ? body['title'] as String
-            : '归物 v$ver',
+            : '渡物 v$ver',
         notes: (body['notes'] as String?)?.trim() ?? '',
         asset: chosen,
       );
@@ -175,10 +175,10 @@ class UpdateService {
     try {
       final res = await _client
           .get(
-            Uri.parse('https://api.github.com/repos/Jax-Rene/guiwu/releases/latest'),
+            Uri.parse('https://api.github.com/repos/Jax-Rene/duwu/releases/latest'),
             headers: const {
               'Accept': 'application/vnd.github+json',
-              'User-Agent': 'guiwu-flutter-app',
+              'User-Agent': 'duwu-flutter-app',
             },
           )
           .timeout(const Duration(seconds: 8));
@@ -198,7 +198,7 @@ class UpdateService {
         tagName: tag,
         title: (body['name'] as String?)?.isNotEmpty == true
             ? body['name'] as String
-            : '归物 $tag',
+            : '渡物 $tag',
         notes: (body['body'] as String?)?.trim() ?? '',
         asset: chosen,
       );
@@ -233,7 +233,7 @@ class UpdateService {
       }
     }
 
-    final name = selected['name'] as String? ?? 'guiwu-update.apk';
+    final name = selected['name'] as String? ?? 'duwu-update.apk';
     final size = (selected['size'] as num?)?.toInt() ?? 0;
     if (isProxy) {
       final proxyPath = selected['proxyPath'] as String? ?? '';
@@ -296,7 +296,7 @@ class UpdateService {
     void Function(int received, int total) onProgress,
   ) async {
     final req = http.Request('GET', Uri.parse(url));
-    req.headers['User-Agent'] = 'guiwu-flutter-updater';
+    req.headers['User-Agent'] = 'duwu-flutter-updater';
     final res = await _client.send(req).timeout(const Duration(seconds: 20));
     if (res.statusCode < 200 || res.statusCode >= 300) {
       throw HttpException('Download failed with HTTP ${res.statusCode}');

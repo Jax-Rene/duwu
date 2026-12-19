@@ -7,10 +7,10 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/guiwu/server/internal/api"
-	"github.com/guiwu/server/internal/db"
-	"github.com/guiwu/server/internal/model"
-	"github.com/guiwu/server/internal/repository"
+	"github.com/duwu/server/internal/api"
+	"github.com/duwu/server/internal/db"
+	"github.com/duwu/server/internal/model"
+	"github.com/duwu/server/internal/repository"
 )
 
 func setupTestServer(t *testing.T, token string) http.Handler {

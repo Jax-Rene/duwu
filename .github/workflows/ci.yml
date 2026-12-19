@@ -24,7 +24,7 @@ jobs:
           go-version: "1.24"
           cache-dependency-path: server/go.sum
       - run: go test -v ./...
-      - run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o guiwud ./cmd/guiwud
+      - run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o duwud ./cmd/duwud
 
   android:
     name: Flutter Test & Android APK
@@ -64,15 +64,15 @@ jobs:
         if: github.event_name == 'push'
         run: |
           flutter build apk --release --split-per-abi
-          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk build/app/outputs/flutter-apk/guiwu-arm64-v8a.apk
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk build/app/outputs/flutter-apk/duwu-arm64-v8a.apk
           flutter build apk --release
       - name: Upload APK Artifact
         if: github.event_name == 'push'
         uses: actions/upload-artifact@v4
         with:
-          name: guiwu-android-release
+          name: duwu-android-release
           path: |
-            app/build/app/outputs/flutter-apk/guiwu-arm64-v8a.apk
+            app/build/app/outputs/flutter-apk/duwu-arm64-v8a.apk
             app/build/app/outputs/flutter-apk/app-release.apk
           retention-days: 30
       - name: Publish GitHub Release APKs
@@ -82,8 +82,8 @@ jobs:
         run: |
           TAG="${GITHUB_REF_NAME}"
           NOTES=$(git log -1 --pretty=%B | head -n 12)
-          cp build/app/outputs/flutter-apk/guiwu-arm64-v8a.apk "guiwu-${TAG}-arm64-v8a.apk"
-          cp build/app/outputs/flutter-apk/app-release.apk "guiwu-${TAG}-android.apk"
-          gh release create "$TAG" "guiwu-${TAG}-arm64-v8a.apk" "guiwu-${TAG}-android.apk" \
-            --title "归物 ${TAG}" \
+          cp build/app/outputs/flutter-apk/duwu-arm64-v8a.apk "duwu-${TAG}-arm64-v8a.apk"
+          cp build/app/outputs/flutter-apk/app-release.apk "duwu-${TAG}-android.apk"
+          gh release create "$TAG" "duwu-${TAG}-arm64-v8a.apk" "duwu-${TAG}-android.apk" \
+            --title "渡物 ${TAG}" \
             --notes "$NOTES"

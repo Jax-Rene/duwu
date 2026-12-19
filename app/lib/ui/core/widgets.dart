@@ -114,7 +114,7 @@ class ProductPhotoStage extends StatelessWidget {
     );
   }
 
-  Widget _placeholder(GuiwuColors c) {
+  Widget _placeholder(DuwuColors c) {
     return Center(
       child: Icon(
         Icons.inventory_2_outlined,

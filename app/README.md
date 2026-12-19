@@ -1,4 +1,4 @@
-# guiwu_app
+# duwu_app
 
 A new Flutter project.
 

@@ -9,10 +9,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/guiwu/server/internal/api"
-	"github.com/guiwu/server/internal/config"
-	"github.com/guiwu/server/internal/db"
-	"github.com/guiwu/server/internal/repository"
+	"github.com/duwu/server/internal/api"
+	"github.com/duwu/server/internal/config"
+	"github.com/duwu/server/internal/db"
+	"github.com/duwu/server/internal/repository"
 )
 
 func main() {
@@ -25,7 +25,7 @@ func main() {
 	defer conn.Close()
 
 	if cfg.APIToken == "" {
-		log.Printf("[WARN] GUIWU_API_TOKEN is empty; API is open without authentication (fine for local dev, set a token in production)")
+		log.Printf("[WARN] DUWU_API_TOKEN is empty; API is open without authentication (fine for local dev, set a token in production)")
 	}
 
 	store := repository.New(conn)
@@ -39,7 +39,7 @@ func main() {
 	}
 
 	go func() {
-		log.Printf("guiwud listening on %s (db=%s, uploads=%s)", cfg.Addr, cfg.DBPath, cfg.UploadDir)
+		log.Printf("duwud listening on %s (db=%s, uploads=%s)", cfg.Addr, cfg.DBPath, cfg.UploadDir)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("server error: %v", err)
 		}
@@ -52,5 +52,5 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(ctx)
-	log.Println("guiwud stopped gracefully")
+	log.Println("duwud stopped gracefully")
 }

@@ -8,7 +8,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/guiwu/server/internal/ai"
+	"github.com/duwu/server/internal/ai"
 )
 
 func TestRecognizeAndIllustrateWithFallback(t *testing.T) {

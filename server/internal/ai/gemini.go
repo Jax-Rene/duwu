@@ -364,7 +364,7 @@ func friendlyAIError(err error) string {
 }
 
 func (s *Service) recognizeItem(ctx context.Context, cfg Config, imgB64, mimeType string) (RecognizedItem, string, error) {
-	prompt := `你是一个极简个人资产收纳应用「归物」的视觉识别助手。
+	prompt := `你是一个极简个人资产收纳应用「渡物」的视觉识别助手。
 请仔细识别这张照片中的核心物品（如果是电商订单或商品截图，请直接提取截图中的商品名、品牌和价格），返回严格 JSON：
 - name: 简洁准确的中文物品名称（尽量包含具体型号，如 "Lumix S5II 微单相机" 或 "Sony WH-1000XM5 耳机"，不超过 18 字）
 - brand: 品牌名（不确定时写 "自选"）

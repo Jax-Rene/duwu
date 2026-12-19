@@ -1,7 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:guiwu_app/data/services/update_service.dart';
-import 'package:guiwu_app/domain/models/item.dart';
-import 'package:guiwu_app/domain/models/wish.dart';
+import 'package:duwu_app/data/services/update_service.dart';
+import 'package:duwu_app/domain/models/item.dart';
+import 'package:duwu_app/domain/models/wish.dart';
 
 void main() {
   group('AssetItem daily depreciation', () {

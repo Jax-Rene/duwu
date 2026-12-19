@@ -112,8 +112,8 @@ class WishItem {
       };
 }
 
-class GuiwuSnapshot {
-  const GuiwuSnapshot({
+class DuwuSnapshot {
+  const DuwuSnapshot({
     required this.items,
     required this.wishes,
     required this.savedAmount,
@@ -125,8 +125,8 @@ class GuiwuSnapshot {
   final double savedAmount;
   final int resistedCount;
 
-  factory GuiwuSnapshot.fromJson(Map<String, dynamic> json) {
-    return GuiwuSnapshot(
+  factory DuwuSnapshot.fromJson(Map<String, dynamic> json) {
+    return DuwuSnapshot(
       items: (json['items'] as List<dynamic>? ?? const [])
           .whereType<Map<String, dynamic>>()
           .map(AssetItem.fromJson)

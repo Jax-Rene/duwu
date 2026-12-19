@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/guiwu/server/internal/model"
+	"github.com/duwu/server/internal/model"
 )
 
 var ErrNotFound = errors.New("not found")
