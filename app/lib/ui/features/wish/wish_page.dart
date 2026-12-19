@@ -254,6 +254,10 @@ class WishPage extends StatelessWidget {
                 ),
               const Spacer(),
               TextButton(
+                onPressed: () => showAddWishSheet(context, vm, initialWish: w),
+                child: Text('编辑', style: TextStyle(fontSize: 13, color: c.inkSecondary)),
+              ),
+              TextButton(
                 onPressed: () => vm.abandonWish(w.id),
                 child: Text('放弃购买', style: TextStyle(fontSize: 13, color: c.inkTertiary)),
               ),
@@ -272,7 +276,11 @@ class WishPage extends StatelessWidget {
   }
 }
 
-Future<void> showAddWishSheet(BuildContext context, AppViewModel vm) {
+Future<void> showAddWishSheet(
+  BuildContext context,
+  AppViewModel vm, {
+  WishItem? initialWish,
+}) {
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
@@ -280,14 +288,15 @@ Future<void> showAddWishSheet(BuildContext context, AppViewModel vm) {
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
     ),
-    builder: (_) => _AddWishSheetBody(vm: vm),
+    builder: (_) => _AddWishSheetBody(vm: vm, initialWish: initialWish),
   );
 }
 
 class _AddWishSheetBody extends StatefulWidget {
-  const _AddWishSheetBody({required this.vm});
+  const _AddWishSheetBody({required this.vm, this.initialWish});
 
   final AppViewModel vm;
+  final WishItem? initialWish;
 
   @override
   State<_AddWishSheetBody> createState() => _AddWishSheetBodyState();
@@ -313,10 +322,29 @@ class _AddWishSheetBodyState extends State<_AddWishSheetBody> {
   String? _clipboardShareText;
   String? _clipboardPlatform;
 
+  bool get _isEditing => widget.initialWish != null;
+
   @override
   void initState() {
     super.initState();
-    _checkClipboard();
+    final w = widget.initialWish;
+    if (w != null) {
+      _nameCtrl.text = w.name;
+      if (w.price > 0) {
+        _priceCtrl.text = w.price == w.price.roundToDouble()
+            ? w.price.round().toString()
+            : w.price.toStringAsFixed(2);
+      }
+      _brand = w.brand.isEmpty ? '心愿' : w.brand;
+      if (kItemCategories.contains(w.category)) _category = w.category;
+      _coolDays = w.coolDays;
+      _imageUrl = w.imageUrl;
+      final url = _extractUrlFromReason(w.reason);
+      if (url != null) _sourceUrl = url;
+      _reasonCtrl.text = _displayReasonWithoutUrl(w.reason);
+    } else {
+      _checkClipboard();
+    }
   }
 
   @override
@@ -445,18 +473,29 @@ class _AddWishSheetBodyState extends State<_AddWishSheetBody> {
     if (_sourceUrl.isNotEmpty && !reason.contains(_sourceUrl)) {
       reason = reason.isEmpty ? _sourceUrl : '$reason $_sourceUrl';
     }
+    final existing = widget.initialWish;
     await widget.vm.addWish(
-      WishItem(
-        id: 'ws_${DateTime.now().millisecondsSinceEpoch}',
-        name: name,
-        brand: _brand.isEmpty ? '心愿' : _brand,
-        category: _category,
-        price: price,
-        createdDate: formatTodayIso(),
-        coolDays: _coolDays,
-        reason: reason,
-        imageUrl: _imageUrl,
-      ),
+      existing != null
+          ? existing.copyWith(
+              name: name,
+              brand: _brand.isEmpty ? '心愿' : _brand,
+              category: _category,
+              price: price,
+              coolDays: _coolDays,
+              reason: reason,
+              imageUrl: _imageUrl,
+            )
+          : WishItem(
+              id: 'ws_${DateTime.now().millisecondsSinceEpoch}',
+              name: name,
+              brand: _brand.isEmpty ? '心愿' : _brand,
+              category: _category,
+              price: price,
+              createdDate: formatTodayIso(),
+              coolDays: _coolDays,
+              reason: reason,
+              imageUrl: _imageUrl,
+            ),
     );
     if (mounted) Navigator.pop(context);
   }
@@ -485,7 +524,7 @@ class _AddWishSheetBodyState extends State<_AddWishSheetBody> {
                 onPressed: () => Navigator.pop(context),
                 child: Text('取消', style: TextStyle(color: c.inkSecondary)),
               ),
-              Text('添加心愿',
+              Text(_isEditing ? '编辑心愿' : '添加心愿',
                   style: TextStyle(
                       fontSize: 15, fontWeight: FontWeight.w600, color: c.ink)),
               TextButton(

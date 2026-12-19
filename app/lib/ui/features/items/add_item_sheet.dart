@@ -12,7 +12,11 @@ import '../app_view_model.dart';
 import '../settings/settings_page.dart';
 import 'order_import_page.dart';
 
-Future<void> showAddItemSheet(BuildContext context, AppViewModel vm) {
+Future<void> showAddItemSheet(
+  BuildContext context,
+  AppViewModel vm, {
+  AssetItem? initialItem,
+}) {
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
@@ -20,14 +24,15 @@ Future<void> showAddItemSheet(BuildContext context, AppViewModel vm) {
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
     ),
-    builder: (_) => _AddItemSheetBody(vm: vm),
+    builder: (_) => _AddItemSheetBody(vm: vm, initialItem: initialItem),
   );
 }
 
 class _AddItemSheetBody extends StatefulWidget {
-  const _AddItemSheetBody({required this.vm});
+  const _AddItemSheetBody({required this.vm, this.initialItem});
 
   final AppViewModel vm;
+  final AssetItem? initialItem;
 
   @override
   State<_AddItemSheetBody> createState() => _AddItemSheetBodyState();
@@ -39,10 +44,13 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
   final _brandCtrl = TextEditingController();
   final _roomCtrl = TextEditingController(text: '书房');
   final _containerCtrl = TextEditingController(text: '桌面');
+  final _channelCtrl = TextEditingController();
+  final _serialCtrl = TextEditingController();
   final _noteCtrl = TextEditingController();
 
   String _category = kItemCategories.first;
   String _purchaseDate = formatTodayIso();
+  String _warrantyEnd = '';
   String _selectedImage = '';
   String _stickerUrl = '';
   String _originalUrl = '';
@@ -54,6 +62,37 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
   bool _aiNeedsKey = false;
   bool _saving = false;
 
+  bool get _isEditing => widget.initialItem != null;
+
+  @override
+  void initState() {
+    super.initState();
+    final it = widget.initialItem;
+    if (it != null) {
+      if (it.price > 0) {
+        _priceCtrl.text = it.price == it.price.roundToDouble()
+            ? it.price.round().toString()
+            : it.price.toStringAsFixed(2);
+      }
+      _nameCtrl.text = it.name;
+      _brandCtrl.text = it.brand;
+      _roomCtrl.text = it.room;
+      _containerCtrl.text = it.container;
+      _channelCtrl.text = it.channel;
+      _serialCtrl.text = it.serialNumber;
+      _noteCtrl.text = it.note;
+      if (kItemCategories.contains(it.category)) {
+        _category = it.category;
+      }
+      if (it.purchaseDate.isNotEmpty) {
+        _purchaseDate = it.purchaseDate;
+      }
+      _warrantyEnd = it.warrantyEnd;
+      _selectedImage = it.imageUrl;
+      _stickerUrl = it.imageUrl;
+    }
+  }
+
   @override
   void dispose() {
     _priceCtrl.dispose();
@@ -61,6 +100,8 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
     _brandCtrl.dispose();
     _roomCtrl.dispose();
     _containerCtrl.dispose();
+    _channelCtrl.dispose();
+    _serialCtrl.dispose();
     _noteCtrl.dispose();
     super.dispose();
   }
@@ -99,15 +140,25 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
       final res = await widget.vm.recognizePhoto(file);
       if (!mounted) return;
       setState(() {
-        if (res.name.isNotEmpty) _nameCtrl.text = res.name;
-        if (res.brand.isNotEmpty) _brandCtrl.text = res.brand;
-        if (kItemCategories.contains(res.category)) _category = res.category;
+        if (res.name.isNotEmpty && (!_isEditing || _nameCtrl.text.trim().isEmpty)) {
+          _nameCtrl.text = res.name;
+        }
+        if (res.brand.isNotEmpty && (!_isEditing || _brandCtrl.text.trim().isEmpty)) {
+          _brandCtrl.text = res.brand;
+        }
+        if (kItemCategories.contains(res.category) && !_isEditing) {
+          _category = res.category;
+        }
         if (res.estimatedPrice > 0 && _priceCtrl.text.trim().isEmpty) {
           _priceCtrl.text = res.estimatedPrice.round().toString();
         }
-        if (res.room.isNotEmpty) _roomCtrl.text = res.room;
-        if (res.container.isNotEmpty) _containerCtrl.text = res.container;
-        if (res.note.isNotEmpty) _noteCtrl.text = res.note;
+        if (res.room.isNotEmpty && !_isEditing) _roomCtrl.text = res.room;
+        if (res.container.isNotEmpty && !_isEditing) {
+          _containerCtrl.text = res.container;
+        }
+        if (res.note.isNotEmpty && (!_isEditing || _noteCtrl.text.trim().isEmpty)) {
+          _noteCtrl.text = res.note;
+        }
 
         _originalUrl = res.originalUrl.isNotEmpty ? res.originalUrl : _originalUrl;
         _stickerUrl = res.stickerUrl;
@@ -115,7 +166,9 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
         _selectedImage = _useSticker ? _stickerUrl : _originalUrl;
         _aiNotice = res.warning.isNotEmpty
             ? res.warning
-            : '已自动填好信息并生成手绘贴图，核对价格后直接保存即可';
+            : (_isEditing
+                ? '已更新手绘贴图（保留你原有的价格与日期，点保存生效）'
+                : '已自动填好信息并生成手绘贴图，核对价格后直接保存即可');
       });
     } catch (e) {
       if (!mounted) return;
@@ -184,11 +237,26 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
     final picked = await showDatePicker(
       context: context,
       initialDate: initial,
-      firstDate: DateTime(2010),
+      firstDate: DateTime(1995),
       lastDate: DateTime.now().add(const Duration(days: 1)),
     );
     if (picked != null) {
       setState(() => _purchaseDate = formatTodayIso(picked));
+    }
+  }
+
+  Future<void> _pickWarrantyDate() async {
+    final parsedPurchase = DateTime.tryParse(_purchaseDate) ?? DateTime.now();
+    final initial = DateTime.tryParse(_warrantyEnd) ??
+        DateTime(parsedPurchase.year + 1, parsedPurchase.month, parsedPurchase.day);
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial.isBefore(DateTime(2000)) ? DateTime.now() : initial,
+      firstDate: DateTime(2000),
+      lastDate: DateTime(2099, 12, 31),
+    );
+    if (picked != null) {
+      setState(() => _warrantyEnd = formatTodayIso(picked));
     }
   }
 
@@ -202,24 +270,46 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
 
     setState(() => _saving = true);
     final parsedDate = DateTime.tryParse(_purchaseDate) ?? DateTime.now();
-    final warrantyEnd = formatTodayIso(
-      DateTime(parsedDate.year + 1, parsedDate.month, parsedDate.day),
-    );
+    final warrantyEnd = _warrantyEnd.isNotEmpty
+        ? _warrantyEnd
+        : (_isEditing
+            ? ''
+            : formatTodayIso(
+                DateTime(parsedDate.year + 1, parsedDate.month, parsedDate.day),
+              ));
 
-    final item = AssetItem(
-      id: 'it_${DateTime.now().millisecondsSinceEpoch}',
-      name: name,
-      brand: _brandCtrl.text.trim().isEmpty ? '自选' : _brandCtrl.text.trim(),
-      category: _category,
-      price: price,
-      purchaseDate: _purchaseDate,
-      status: ItemStatus.active,
-      room: _roomCtrl.text.trim().isEmpty ? '未分类' : _roomCtrl.text.trim(),
-      container: _containerCtrl.text.trim(),
-      warrantyEnd: warrantyEnd,
-      note: _noteCtrl.text.trim(),
-      imageUrl: _selectedImage,
-    );
+    final existing = widget.initialItem;
+    final item = existing != null
+        ? existing.copyWith(
+            name: name,
+            brand: _brandCtrl.text.trim().isEmpty ? '自选' : _brandCtrl.text.trim(),
+            category: _category,
+            price: price,
+            purchaseDate: _purchaseDate,
+            room: _roomCtrl.text.trim().isEmpty ? '未分类' : _roomCtrl.text.trim(),
+            container: _containerCtrl.text.trim(),
+            warrantyEnd: warrantyEnd,
+            channel: _channelCtrl.text.trim(),
+            serialNumber: _serialCtrl.text.trim(),
+            note: _noteCtrl.text.trim(),
+            imageUrl: _selectedImage,
+          )
+        : AssetItem(
+            id: 'it_${DateTime.now().millisecondsSinceEpoch}',
+            name: name,
+            brand: _brandCtrl.text.trim().isEmpty ? '自选' : _brandCtrl.text.trim(),
+            category: _category,
+            price: price,
+            purchaseDate: _purchaseDate,
+            status: ItemStatus.active,
+            room: _roomCtrl.text.trim().isEmpty ? '未分类' : _roomCtrl.text.trim(),
+            container: _containerCtrl.text.trim(),
+            warrantyEnd: warrantyEnd,
+            channel: _channelCtrl.text.trim(),
+            serialNumber: _serialCtrl.text.trim(),
+            note: _noteCtrl.text.trim(),
+            imageUrl: _selectedImage,
+          );
 
     await widget.vm.saveItem(item);
     if (mounted) Navigator.pop(context);
@@ -247,8 +337,9 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
                   onPressed: () => Navigator.pop(context),
                   child: Text('取消', style: TextStyle(color: c.inkSecondary)),
                 ),
-                const Text('新物品',
-                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w500)),
+                Text(_isEditing ? '编辑物品' : '新物品',
+                    style: const TextStyle(
+                        fontSize: 15, fontWeight: FontWeight.w500)),
                 TextButton(
                   onPressed: (_saving || _aiWorking) ? null : _save,
                   child: Text(
@@ -359,34 +450,36 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
                   ),
                 ],
               ),
-              const SizedBox(height: 8),
-              SizedBox(
-                width: double.infinity,
-                height: 38,
-                child: TextButton.icon(
-                  style: TextButton.styleFrom(
-                    backgroundColor: c.surfaceSubtle.withValues(alpha: 0.65),
-                    foregroundColor: c.inkSecondary,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(11),
+              if (!_isEditing) ...[
+                const SizedBox(height: 8),
+                SizedBox(
+                  width: double.infinity,
+                  height: 38,
+                  child: TextButton.icon(
+                    style: TextButton.styleFrom(
+                      backgroundColor: c.surfaceSubtle.withValues(alpha: 0.65),
+                      foregroundColor: c.inkSecondary,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(11),
+                      ),
+                    ),
+                    onPressed: () {
+                      final nav = Navigator.of(context);
+                      nav.pop();
+                      nav.push(
+                        CupertinoPageRoute(
+                          builder: (_) => OrderImportPage(vm: widget.vm),
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.receipt_long_outlined, size: 15),
+                    label: const Text(
+                      '京东 / 转转 / 淘宝等订单截图批量导入 →',
+                      style: TextStyle(fontSize: 12.5),
                     ),
                   ),
-                  onPressed: () {
-                    final nav = Navigator.of(context);
-                    nav.pop();
-                    nav.push(
-                      CupertinoPageRoute(
-                        builder: (_) => OrderImportPage(vm: widget.vm),
-                      ),
-                    );
-                  },
-                  icon: const Icon(Icons.receipt_long_outlined, size: 15),
-                  label: const Text(
-                    '京东 / 转转 / 淘宝等订单截图批量导入 →',
-                    style: TextStyle(fontSize: 12.5),
-                  ),
                 ),
-              ),
+              ],
             ],
 
             if (_aiNotice != null) ...[
@@ -525,6 +618,44 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
                       ),
                     ),
                   ),
+                  InkWell(
+                    onTap: _pickWarrantyDate,
+                    child: Container(
+                      height: 46,
+                      padding: const EdgeInsets.symmetric(horizontal: 14),
+                      decoration: BoxDecoration(
+                        border: Border(
+                            top: BorderSide(color: c.hairline, width: 0.6)),
+                      ),
+                      child: Row(
+                        children: [
+                          SizedBox(
+                            width: 52,
+                            child: Text('保修',
+                                style: TextStyle(
+                                    fontSize: 13.5, color: c.inkTertiary)),
+                          ),
+                          Expanded(
+                            child: Text(
+                              _warrantyEnd.isEmpty ? '默认 1 年 / 点击选择' : _warrantyEnd,
+                              textAlign: TextAlign.right,
+                              style: TextStyle(
+                                fontSize: 14,
+                                color: _warrantyEnd.isEmpty
+                                    ? c.inkTertiary
+                                    : c.ink,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures()
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  _inputRow(c, '渠道', _channelCtrl, hint: '京东 / 转转 / 线下（可选）'),
+                  _inputRow(c, '序列号', _serialCtrl, hint: 'SN / 质保码（可选）'),
                   _inputRow(c, '随笔', _noteCtrl, hint: '物志描述（可选）'),
                 ],
               ),

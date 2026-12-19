@@ -276,7 +276,13 @@ class DuwuRepository {
   }
 
   Future<void> addWish(WishItem wish) async {
-    final wishes = [wish, ..._snapshot.wishes];
+    final wishes = List<WishItem>.from(_snapshot.wishes);
+    final idx = wishes.indexWhere((w) => w.id == wish.id);
+    if (idx >= 0) {
+      wishes[idx] = wish;
+    } else {
+      wishes.insert(0, wish);
+    }
     _snapshot = DuwuSnapshot(
       items: _snapshot.items,
       wishes: wishes,

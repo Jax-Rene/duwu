@@ -6,6 +6,7 @@ import '../../core/formatters.dart';
 import '../../core/theme.dart';
 import '../../core/widgets.dart';
 import '../app_view_model.dart';
+import 'add_item_sheet.dart';
 
 class ItemDetailPage extends StatelessWidget {
   const ItemDetailPage({
@@ -53,6 +54,18 @@ class ItemDetailPage extends StatelessWidget {
               onPressed: () => Navigator.pop(context),
             ),
             actions: [
+              TextButton(
+                onPressed: () =>
+                    showAddItemSheet(context, vm, initialItem: item),
+                child: Text(
+                  '编辑',
+                  style: TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w500,
+                    color: c.ink,
+                  ),
+                ),
+              ),
               IconButton(
                 icon: const Icon(Icons.more_horiz_rounded),
                 onPressed: () => _openMenuSheet(context, item),
@@ -369,6 +382,15 @@ class ItemDetailPage extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               const SheetHandle(),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('编辑物品信息'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  showAddItemSheet(context, vm, initialItem: item);
+                },
+              ),
+              Divider(height: 1, color: c.hairline),
               if (item.status != ItemStatus.retired) ...[
                 ListTile(
                   contentPadding: EdgeInsets.zero,
