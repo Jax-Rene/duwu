@@ -122,7 +122,7 @@ func TestSubjectRescueAndFlexibleJSON(t *testing.T) {
 						"content": []map[string]any{
 							{
 								"type": "text",
-								"text": "识别结果如下：\n```json\n{\"name\":\"黑色陶瓷马克杯\",\"brand\":\"未知\",\"category\":\"日用器皿\",\"estimatedPrice\":\"约¥128\",\"room\":\"客厅\",\"container\":\"茶几\",\"note\":\"哑光釉面手感温润的日常水杯。\"}\n```",
+								"text": "识别结果如下：\n```json\n{\"name\":\"黑色陶瓷马克杯\",\"brand\":\"未知\",\"category\":\"日用器皿\",\"estimatedPrice\":\"约¥128\",\"purchaseDate\":\"2025年11月8日\",\"channel\":\"京东自营\",\"room\":\"客厅\",\"container\":\"茶几\",\"note\":\"哑光釉面手感温润的日常水杯。\"}\n```",
 							},
 						},
 					},
@@ -162,7 +162,7 @@ func TestSubjectRescueAndFlexibleJSON(t *testing.T) {
 	if err != nil {
 		t.Fatalf("recognize with rescue failed: %v", err)
 	}
-	if res.Item.Name != "黑色陶瓷马克杯" || res.Item.Brand != "自选" || res.Item.Category != "生活" || res.Item.EstimatedPrice != 128 {
+	if res.Item.Name != "黑色陶瓷马克杯" || res.Item.Brand != "自选" || res.Item.Category != "生活" || res.Item.EstimatedPrice != 128 || res.Item.PurchaseDate != "2025-11-08" || res.Item.Channel != "京东" {
 		t.Fatalf("unexpected flexible item: %+v", res.Item)
 	}
 	if res.StickerURL == "" || res.StickerURL == res.OriginalURL {

@@ -53,6 +53,8 @@ class AiRecognizeResult {
     required this.brand,
     required this.category,
     required this.estimatedPrice,
+    this.purchaseDate = '',
+    this.channel = '',
     required this.room,
     required this.container,
     required this.note,
@@ -66,6 +68,8 @@ class AiRecognizeResult {
   final String brand;
   final String category;
   final double estimatedPrice;
+  final String purchaseDate;
+  final String channel;
   final String room;
   final String container;
   final String note;
@@ -81,6 +85,8 @@ class AiRecognizeResult {
       brand: item['brand'] as String? ?? '',
       category: item['category'] as String? ?? '生活',
       estimatedPrice: (item['estimatedPrice'] as num?)?.toDouble() ?? 0,
+      purchaseDate: item['purchaseDate'] as String? ?? '',
+      channel: item['channel'] as String? ?? '',
       room: item['room'] as String? ?? '书房',
       container: item['container'] as String? ?? '桌面',
       note: item['note'] as String? ?? '',

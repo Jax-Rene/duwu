@@ -74,6 +74,8 @@ type RecognizedItem struct {
 	Brand          string  `json:"brand"`
 	Category       string  `json:"category"`
 	EstimatedPrice float64 `json:"estimatedPrice"`
+	PurchaseDate   string  `json:"purchaseDate"`
+	Channel        string  `json:"channel"`
 	Room           string  `json:"room"`
 	Container      string  `json:"container"`
 	Note           string  `json:"note"`
@@ -464,6 +466,8 @@ func parseRecognizedItem(raw string) (RecognizedItem, error) {
 		Brand:          strField("brand"),
 		Category:       normalizeCategory(strField("category")),
 		EstimatedPrice: price,
+		PurchaseDate:   normalizePurchaseDate(strField("purchaseDate"), nowShanghai()),
+		Channel:        normalizeOptionalChannel(strField("channel")),
 		Room:           strField("room"),
 		Container:      strField("container"),
 		Note:           strField("note"),
@@ -478,6 +482,95 @@ func parseRecognizedItem(raw string) (RecognizedItem, error) {
 		item.Room = "书房"
 	}
 	return item, nil
+}
+
+func nowShanghai() time.Time {
+	loc, err := time.LoadLocation("Asia/Shanghai")
+	if err != nil {
+		loc = time.FixedZone("CST", 8*3600)
+	}
+	return time.Now().In(loc)
+}
+
+var (
+	reFullDate   = regexp.MustCompile(`(19\d{2}|20\d{2})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})`)
+	reYearMonth  = regexp.MustCompile(`(19\d{2}|20\d{2})\s*[-/.年]\s*(\d{1,2})\s*月?`)
+	reMonthDay   = regexp.MustCompile(`(\d{1,2})\s*[-/.月]\s*(\d{1,2})\s*日?`)
+)
+
+// normalizePurchaseDate converts common Chinese / slash / dot / partial date strings
+// into strict YYYY-MM-DD, inferring the most recent past year when year is omitted.
+func normalizePurchaseDate(raw string, now time.Time) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || s == "无" || strings.EqualFold(s, "null") || strings.EqualFold(s, "none") {
+		return ""
+	}
+	if strings.Contains(s, "今天") {
+		return now.Format("2006-01-02")
+	}
+	if strings.Contains(s, "昨天") {
+		return now.AddDate(0, 0, -1).Format("2006-01-02")
+	}
+	if strings.Contains(s, "前天") {
+		return now.AddDate(0, 0, -2).Format("2006-01-02")
+	}
+
+	if m := reFullDate.FindStringSubmatch(s); len(m) == 4 {
+		y, _ := strconv.Atoi(m[1])
+		mo, _ := strconv.Atoi(m[2])
+		d, _ := strconv.Atoi(m[3])
+		if t := validDate(y, mo, d); !t.IsZero() {
+			return t.Format("2006-01-02")
+		}
+	}
+	if m := reYearMonth.FindStringSubmatch(s); len(m) == 3 {
+		y, _ := strconv.Atoi(m[1])
+		mo, _ := strconv.Atoi(m[2])
+		if t := validDate(y, mo, 1); !t.IsZero() {
+			return t.Format("2006-01-02")
+		}
+	}
+	if m := reMonthDay.FindStringSubmatch(s); len(m) == 3 {
+		mo, _ := strconv.Atoi(m[1])
+		d, _ := strconv.Atoi(m[2])
+		y := now.Year()
+		if t := validDate(y, mo, d); !t.IsZero() {
+			// If inferred date is more than 2 days in the future, it's from last year
+			if t.After(now.AddDate(0, 0, 2)) {
+				if prev := validDate(y-1, mo, d); !prev.IsZero() {
+					return prev.Format("2006-01-02")
+				}
+			}
+			return t.Format("2006-01-02")
+		}
+	}
+	return ""
+}
+
+func validDate(y, m, d int) time.Time {
+	if y < 1990 || y > 2099 || m < 1 || m > 12 || d < 1 || d > 31 {
+		return time.Time{}
+	}
+	t := time.Date(y, time.Month(m), d, 0, 0, 0, 0, time.UTC)
+	if t.Year() != y || int(t.Month()) != m || t.Day() != d {
+		return time.Time{}
+	}
+	return t
+}
+
+func normalizeOptionalChannel(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || s == "无" || s == "未知" || strings.EqualFold(s, "unknown") || strings.EqualFold(s, "none") {
+		return ""
+	}
+	p := normalizePlatform(s)
+	if p == "其他" {
+		if len([]rune(s)) <= 8 {
+			return s
+		}
+		return ""
+	}
+	return p
 }
 
 func normalizeCategory(cat string) string {
@@ -501,17 +594,22 @@ func normalizeCategory(cat string) string {
 }
 
 func (s *Service) recognizeItem(ctx context.Context, cfg Config, imgB64, mimeType string) (RecognizedItem, string, error) {
-	prompt := `你是一个极简个人物品收纳应用「渡物」的视觉识别助手。
-请识别照片中最核心的主体物品（如果是电商订单或商品截图，直接提取截图中的商品名、品牌和价格），返回严格 JSON：
-重要原则：优先准确识别物品主体品类与外观特征；看得清具体型号/品牌就写，看不清具体品牌或型号完全没关系，绝对不要因此拒答或留空，直接给简洁自然的中文主体名即可（如「黑色陶瓷马克杯」「折叠屏智能手机」「棕色皮质卡包」「桌面台灯」）。
+	today := nowShanghai().Format("2006-01-02")
+	prompt := fmt.Sprintf(`你是一个极简个人物品收纳应用「渡物」的视觉识别助手。今天是 %s。
+请识别照片中最核心的主体物品（如果是电商订单详情截图、付款账单、转转/闲鱼交易截图、购物小票或发票，请重点提取商品名、实付价格、下单/购买日期和购买平台），返回严格 JSON：
+重要原则：
+1. 优先准确识别物品主体品类与外观特征；看得清具体型号/品牌就写，看不清具体品牌或型号完全没关系，绝对不要因此拒答或留空，直接给简洁自然的中文主体名即可（如「黑色陶瓷马克杯」「折叠屏智能手机」「棕色皮质卡包」）。
+2. 请非常仔细地扫视画面角落与文字区域，寻找任何购买/下单/付款/成交/开票日期（如「下单时间」「付款时间」「成交时间」「2025-11-11」「2025/03/26」「2025.08.10」「11月18日」「昨天」等），统一转换为 YYYY-MM-DD 填进 purchaseDate；若纯实物照片确实没有任何日期文字，则 purchaseDate 填 ""。
 字段要求：
-- name: 简洁准确的中文物品名称（不超过 18 字，看不清型号就写核心外观+品类）
+- name: 简洁准确的中文物品名称（不超过 18 字，去除促销营销词）
 - brand: 品牌名（看不清或无标时直接写 "自选"）
 - category: 必须从 ["数码", "摄影", "家居", "穿戴", "生活", "出行"] 中选最贴近的一个
-- estimatedPrice: 合理的人民币估算参考价（纯数字，如 299；不确定可按同类常见价估算）
+- estimatedPrice: 合理的人民币价格（纯数字，如 1299；如果是订单/小票截图请严格提取实付款/总价）
+- purchaseDate: YYYY-MM-DD 格式购买日期（若截图无任何日期线索则填 ""；若只有月日如 11-18 请结合今天 %s 推断年份）
+- channel: 购买渠道/平台（如 "京东"、"转转"、"淘宝"、"闲鱼"、"拼多多"、"抖音"、"Apple"、"线下"；纯实物看不出渠道填 ""）
 - room: 推荐存放房间（从 "书房", "客厅", "卧室", "玄关", "随身", "储物间" 中选最合适的）
 - container: 推荐具体位置（如 "桌面", "防潮箱", "床头柜", "通勤包", "咖啡角"）
-- note: 一句简短克制的物志描述（12-26 字，描述外观/材质/用途，无营销腔，无 emoji）`
+- note: 一句简短克制的物志描述（12-26 字，描述外观/材质/成色或用途，无营销腔，无 emoji）`, today, today)
 
 	candidates := []string{cfg.VisionModel}
 	for _, fb := range visionFallbacks {
@@ -546,11 +644,13 @@ func (s *Service) recognizeItem(ctx context.Context, cfg Config, imgB64, mimeTyp
 						"brand":          map[string]any{"type": "string"},
 						"category":       map[string]any{"type": "string", "enum": []string{"数码", "摄影", "家居", "穿戴", "生活", "出行"}},
 						"estimatedPrice": map[string]any{"type": "number"},
+						"purchaseDate":   map[string]any{"type": "string"},
+						"channel":        map[string]any{"type": "string"},
 						"room":           map[string]any{"type": "string"},
 						"container":      map[string]any{"type": "string"},
 						"note":           map[string]any{"type": "string"},
 					},
-					"required": []string{"name", "brand", "category", "estimatedPrice", "room", "container", "note"},
+					"required": []string{"name", "brand", "category", "estimatedPrice", "purchaseDate", "channel", "room", "container", "note"},
 				},
 			},
 		}

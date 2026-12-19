@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -32,8 +31,6 @@ type ParseOrdersResult struct {
 	Platform    string        `json:"platform"`
 	VisionModel string        `json:"visionModel"`
 }
-
-var reISODate = regexp.MustCompile(`\d{4}-\d{2}-\d{2}`)
 
 // ParseOrderScreenshot extracts one or many purchase records from an e-commerce
 // order list, order detail, or tall long screenshot (JD, Zhuanzhuan, Taobao, Xianyu, etc.).
@@ -237,12 +234,7 @@ func parseOrdersJSON(raw string) (ParseOrdersResult, error) {
 			isConsumable = v
 		}
 
-		pDate := ""
-		if m := reISODate.FindString(str("purchaseDate")); m != "" {
-			if _, err := time.Parse("2006-01-02", m); err == nil {
-				pDate = m
-			}
-		}
+		pDate := normalizePurchaseDate(str("purchaseDate"), nowShanghai())
 
 		room := str("room")
 		if room == "" {

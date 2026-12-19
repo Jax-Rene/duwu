@@ -110,8 +110,8 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
     final picker = ImagePicker();
     final xfile = await picker.pickImage(
       source: source,
-      maxWidth: 1280,
-      imageQuality: 84,
+      maxWidth: 1600,
+      imageQuality: 88,
     );
     if (xfile == null) return;
 
@@ -149,8 +149,14 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
         if (kItemCategories.contains(res.category) && !_isEditing) {
           _category = res.category;
         }
-        if (res.estimatedPrice > 0 && _priceCtrl.text.trim().isEmpty) {
+        if (res.estimatedPrice > 0 && (!_isEditing || _priceCtrl.text.trim().isEmpty)) {
           _priceCtrl.text = res.estimatedPrice.round().toString();
+        }
+        if (res.purchaseDate.isNotEmpty && !_isEditing) {
+          _purchaseDate = res.purchaseDate;
+        }
+        if (res.channel.isNotEmpty && (!_isEditing || _channelCtrl.text.trim().isEmpty)) {
+          _channelCtrl.text = res.channel;
         }
         if (res.room.isNotEmpty && !_isEditing) _roomCtrl.text = res.room;
         if (res.container.isNotEmpty && !_isEditing) {
@@ -164,11 +170,14 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
         _stickerUrl = res.stickerUrl;
         _useSticker = _stickerUrl.isNotEmpty;
         _selectedImage = _useSticker ? _stickerUrl : _originalUrl;
+        final dateHint = res.purchaseDate.isNotEmpty
+            ? '（含购入日期 ${res.purchaseDate}）'
+            : '';
         _aiNotice = res.warning.isNotEmpty
             ? res.warning
             : (_isEditing
                 ? '已更新手绘贴图（保留你原有的价格与日期，点保存生效）'
-                : '已自动填好信息并生成手绘贴图，核对价格后直接保存即可');
+                : '已自动填好信息$dateHint并生成手绘贴图，核对后直接保存即可');
       });
     } catch (e) {
       if (!mounted) return;
