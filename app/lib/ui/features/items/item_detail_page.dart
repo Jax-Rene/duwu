@@ -326,7 +326,7 @@ class ItemDetailPage extends StatelessWidget {
     );
   }
 
-  Widget _metricCol(GuiwuColors c, String label, String value) {
+  Widget _metricCol(DuwuColors c, String label, String value) {
     return Expanded(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -347,7 +347,7 @@ class ItemDetailPage extends StatelessWidget {
     );
   }
 
-  Widget _vLine(GuiwuColors c) => Container(
+  Widget _vLine(DuwuColors c) => Container(
         width: 0.6,
         height: 36,
         margin: const EdgeInsets.only(right: 16),

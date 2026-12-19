@@ -11,11 +11,11 @@ import (
 	"time"
 )
 
-const githubRepo = "Jax-Rene/guiwu"
+const githubRepo = "Jax-Rene/duwu"
 
 var (
 	reValidTag  = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$`)
-	reValidFile = regexp.MustCompile(`^guiwu-[A-Za-z0-9._-]+\.apk$`)
+	reValidFile = regexp.MustCompile(`^duwu-[A-Za-z0-9._-]+\.apk$`)
 )
 
 type ReleaseAssetInfo struct {
@@ -61,7 +61,7 @@ func (u *UpdateProxy) fetchLatest() (*ReleaseInfo, error) {
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "guiwud-updater/1.0")
+	req.Header.Set("User-Agent", "duwud-updater/1.0")
 
 	resp, err := u.client.Do(req)
 	if err != nil {
@@ -157,7 +157,7 @@ func (u *UpdateProxy) DownloadAPK(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "build request failed")
 		return
 	}
-	req.Header.Set("User-Agent", "guiwud-updater/1.0")
+	req.Header.Set("User-Agent", "duwud-updater/1.0")
 	resp, err := streamClient.Do(req)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "upstream download failed")

@@ -9,8 +9,8 @@ import '../services/local_storage.dart';
 /// Offline-first Single Source of Truth repository.
 /// Always writes locally immediately for 0ms native feel, and syncs to the
 /// user's self-hosted Go server when configured.
-class GuiwuRepository {
-  GuiwuRepository({
+class DuwuRepository {
+  DuwuRepository({
     required this.storage,
     required this.apiClient,
   });
@@ -18,7 +18,7 @@ class GuiwuRepository {
   final LocalStorageService storage;
   final ApiClient apiClient;
 
-  GuiwuSnapshot _snapshot = const GuiwuSnapshot(
+  DuwuSnapshot _snapshot = const DuwuSnapshot(
     items: [],
     wishes: [],
     savedAmount: 0,
@@ -27,7 +27,7 @@ class GuiwuRepository {
   ServerConfig _serverConfig = const ServerConfig();
   bool _darkMode = false;
 
-  GuiwuSnapshot get snapshot => _snapshot;
+  DuwuSnapshot get snapshot => _snapshot;
   ServerConfig get serverConfig => _serverConfig;
   bool get darkMode => _darkMode;
 
@@ -48,7 +48,7 @@ class GuiwuRepository {
   }
 
   /// Verifies BOTH server reachability AND Bearer API Token validity against `/api/v1/snapshot`.
-  Future<GuiwuSnapshot> verifyAuthAndFetch(ServerConfig config) {
+  Future<DuwuSnapshot> verifyAuthAndFetch(ServerConfig config) {
     return apiClient.fetchSnapshot(config);
   }
 
@@ -66,7 +66,7 @@ class GuiwuRepository {
         (localRealItems.isNotEmpty || localRealWishes.isNotEmpty)) {
       _snapshot = await apiClient.importSnapshot(
         _serverConfig,
-        GuiwuSnapshot(
+        DuwuSnapshot(
           items: localRealItems,
           wishes: localRealWishes,
           savedAmount: _snapshot.savedAmount,
@@ -142,7 +142,7 @@ class GuiwuRepository {
     } else {
       items.insert(0, item);
     }
-    _snapshot = GuiwuSnapshot(
+    _snapshot = DuwuSnapshot(
       items: items,
       wishes: _snapshot.wishes,
       savedAmount: _snapshot.savedAmount,
@@ -162,7 +162,7 @@ class GuiwuRepository {
       if (it.id != itemId) return it;
       return it.copyWith(extras: [...it.extras, extra]);
     }).toList();
-    _snapshot = GuiwuSnapshot(
+    _snapshot = DuwuSnapshot(
       items: items,
       wishes: _snapshot.wishes,
       savedAmount: _snapshot.savedAmount,
@@ -192,7 +192,7 @@ class GuiwuRepository {
         retiredDate: retiredDate,
       );
     }).toList();
-    _snapshot = GuiwuSnapshot(
+    _snapshot = DuwuSnapshot(
       items: items,
       wishes: _snapshot.wishes,
       savedAmount: _snapshot.savedAmount,
@@ -215,7 +215,7 @@ class GuiwuRepository {
 
   Future<void> deleteItem(String itemId) async {
     final items = _snapshot.items.where((it) => it.id != itemId).toList();
-    _snapshot = GuiwuSnapshot(
+    _snapshot = DuwuSnapshot(
       items: items,
       wishes: _snapshot.wishes,
       savedAmount: _snapshot.savedAmount,
@@ -232,7 +232,7 @@ class GuiwuRepository {
 
   Future<void> addWish(WishItem wish) async {
     final wishes = [wish, ..._snapshot.wishes];
-    _snapshot = GuiwuSnapshot(
+    _snapshot = DuwuSnapshot(
       items: _snapshot.items,
       wishes: wishes,
       savedAmount: _snapshot.savedAmount,
@@ -251,7 +251,7 @@ class GuiwuRepository {
     final target = _snapshot.wishes.where((w) => w.id == wishId).firstOrNull;
     if (target == null) return;
     final wishes = _snapshot.wishes.where((w) => w.id != wishId).toList();
-    _snapshot = GuiwuSnapshot(
+    _snapshot = DuwuSnapshot(
       items: _snapshot.items,
       wishes: wishes,
       savedAmount: _snapshot.savedAmount + target.price,
@@ -284,7 +284,7 @@ class GuiwuRepository {
       imageUrl: target.imageUrl,
       channel: '心愿单转入',
     );
-    _snapshot = GuiwuSnapshot(
+    _snapshot = DuwuSnapshot(
       items: [newItem, ..._snapshot.items],
       wishes: wishes,
       savedAmount: _snapshot.savedAmount,
@@ -303,7 +303,7 @@ class GuiwuRepository {
   String exportBackupJson() => const JsonEncoder.withIndent('  ').convert(_snapshot.toJson());
 
   Future<void> importBackupJson(String rawJson) async {
-    final parsed = GuiwuSnapshot.fromJson(jsonDecode(rawJson) as Map<String, dynamic>);
+    final parsed = DuwuSnapshot.fromJson(jsonDecode(rawJson) as Map<String, dynamic>);
     _snapshot = parsed;
     await storage.saveSnapshot(_snapshot);
     if (_serverConfig.isConfigured) {

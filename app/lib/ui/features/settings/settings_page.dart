@@ -265,7 +265,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   controller: _urlCtrl,
                   decoration: InputDecoration(
                     labelText: '服务器地址',
-                    hintText: 'https://guiwu.jaxrene.dev',
+                    hintText: 'https://duwu.jaxrene.dev',
                     filled: true,
                     fillColor: c.surfaceSubtle,
                     border: OutlineInputBorder(
@@ -279,7 +279,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   controller: _tokenCtrl,
                   obscureText: true,
                   decoration: InputDecoration(
-                    labelText: 'API Token (GUIWU_API_TOKEN)',
+                    labelText: 'API Token (DUWU_API_TOKEN)',
                     filled: true,
                     fillColor: c.surfaceSubtle,
                     suffixIcon: IconButton(

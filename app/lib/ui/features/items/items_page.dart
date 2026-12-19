@@ -317,11 +317,11 @@ class _ItemsPageState extends State<ItemsPage> {
     );
   }
 
-  Widget _buildTopBar(GuiwuColors c, AppViewModel vm) {
+  Widget _buildTopBar(DuwuColors c, AppViewModel vm) {
     return Row(
       children: [
         Text(
-          '归物',
+          '渡物',
           style: TextStyle(
             fontSize: 22,
             fontWeight: FontWeight.w600,
@@ -355,7 +355,7 @@ class _ItemsPageState extends State<ItemsPage> {
     );
   }
 
-  Widget _buildSearchBar(GuiwuColors c, AppViewModel vm) {
+  Widget _buildSearchBar(DuwuColors c, AppViewModel vm) {
     return Row(
       children: [
         Expanded(
@@ -423,7 +423,7 @@ class _ItemsPageState extends State<ItemsPage> {
     );
   }
 
-  Widget _dotDivider(GuiwuColors c) => Padding(
+  Widget _dotDivider(DuwuColors c) => Padding(
         padding: const EdgeInsets.symmetric(horizontal: 10),
         child: Container(width: 1, height: 11, color: c.hairline),
       );

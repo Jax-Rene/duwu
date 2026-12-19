@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 
 /// Restrained archival paper (Light) and OLED carbon (Dark) visual tokens.
-class GuiwuColors extends ThemeExtension<GuiwuColors> {
-  const GuiwuColors({
+class DuwuColors extends ThemeExtension<DuwuColors> {
+  const DuwuColors({
     required this.canvas,
     required this.surface,
     required this.surfaceSubtle,
@@ -36,7 +36,7 @@ class GuiwuColors extends ThemeExtension<GuiwuColors> {
   final List<Color> chartBars;
   final bool isDark;
 
-  static const light = GuiwuColors(
+  static const light = DuwuColors(
     canvas: Color(0xFFF6F6F3),
     surface: Color(0xFFFFFFFF),
     surfaceSubtle: Color(0xFFEFEFEB),
@@ -60,7 +60,7 @@ class GuiwuColors extends ThemeExtension<GuiwuColors> {
     isDark: false,
   );
 
-  static const dark = GuiwuColors(
+  static const dark = DuwuColors(
     canvas: Color(0xFF0E0E10),
     surface: Color(0xFF18181B),
     surfaceSubtle: Color(0xFF222226),
@@ -85,22 +85,22 @@ class GuiwuColors extends ThemeExtension<GuiwuColors> {
   );
 
   @override
-  GuiwuColors copyWith({bool? isDark}) => (isDark ?? this.isDark) ? dark : light;
+  DuwuColors copyWith({bool? isDark}) => (isDark ?? this.isDark) ? dark : light;
 
   @override
-  GuiwuColors lerp(ThemeExtension<GuiwuColors>? other, double t) {
-    if (other is! GuiwuColors) return this;
+  DuwuColors lerp(ThemeExtension<DuwuColors>? other, double t) {
+    if (other is! DuwuColors) return this;
     return t < 0.5 ? this : other;
   }
 }
 
-extension GuiwuThemeContext on BuildContext {
-  GuiwuColors get g => Theme.of(this).extension<GuiwuColors>() ?? GuiwuColors.light;
+extension DuwuThemeContext on BuildContext {
+  DuwuColors get g => Theme.of(this).extension<DuwuColors>() ?? DuwuColors.light;
 }
 
-class GuiwuTheme {
+class DuwuTheme {
   static ThemeData build(bool dark) {
-    final c = dark ? GuiwuColors.dark : GuiwuColors.light;
+    final c = dark ? DuwuColors.dark : DuwuColors.light;
     final base = ThemeData(
       useMaterial3: true,
       brightness: dark ? Brightness.dark : Brightness.light,

@@ -11,9 +11,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/guiwu/server/internal/ai"
-	"github.com/guiwu/server/internal/model"
-	"github.com/guiwu/server/internal/repository"
+	"github.com/duwu/server/internal/ai"
+	"github.com/duwu/server/internal/model"
+	"github.com/duwu/server/internal/repository"
 )
 
 type Handler struct {
@@ -42,7 +42,7 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 }
 
 func (h *Handler) Health(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "service": "guiwud"})
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "service": "duwud"})
 }
 
 func (h *Handler) GetSnapshot(w http.ResponseWriter, r *http.Request) {

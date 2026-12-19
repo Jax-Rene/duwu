@@ -1,4 +1,4 @@
-package com.guiwu.guiwu_app
+package com.duwu.duwu_app
 
 import android.content.ContentProvider
 import android.content.ContentValues

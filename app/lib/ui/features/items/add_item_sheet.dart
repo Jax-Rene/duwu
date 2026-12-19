@@ -507,7 +507,7 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
   }
 
   Widget _miniToggle(
-      GuiwuColors c, String label, bool selected, VoidCallback onTap) {
+      DuwuColors c, String label, bool selected, VoidCallback onTap) {
     return GestureDetector(
       onTap: onTap,
       child: Text(
@@ -522,7 +522,7 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
   }
 
   Widget _inputRow(
-    GuiwuColors c,
+    DuwuColors c,
     String label,
     TextEditingController ctrl, {
     required String hint,
@@ -565,7 +565,7 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
     );
   }
 
-  Widget _dropdownRow(GuiwuColors c) {
+  Widget _dropdownRow(DuwuColors c) {
     return Container(
       height: 46,
       padding: const EdgeInsets.symmetric(horizontal: 14),

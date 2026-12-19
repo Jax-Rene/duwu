@@ -2,7 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
-import '../../data/repositories/guiwu_repository.dart';
+import '../../data/repositories/duwu_repository.dart';
 import '../../data/services/api_client.dart';
 import '../../domain/models/item.dart';
 import '../../domain/models/wish.dart';
@@ -13,9 +13,9 @@ enum AssetSortMode { newest, priceDesc, dailyDesc, dailyAsc }
 enum StatusScope { active, idle, retired }
 
 class AppViewModel extends ChangeNotifier {
-  AppViewModel({required GuiwuRepository repository}) : _repo = repository;
+  AppViewModel({required DuwuRepository repository}) : _repo = repository;
 
-  final GuiwuRepository _repo;
+  final DuwuRepository _repo;
 
   bool _initialized = false;
   bool _syncing = false;

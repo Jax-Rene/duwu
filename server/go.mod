@@ -1,4 +1,4 @@
-module github.com/guiwu/server
+module github.com/duwu/server
 
 go 1.24
 
