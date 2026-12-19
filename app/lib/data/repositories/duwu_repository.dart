@@ -107,6 +107,13 @@ class DuwuRepository {
     return apiClient.recognizePhoto(_serverConfig, file);
   }
 
+  Future<ParseOrdersResponse> parseOrderScreenshot(File file) {
+    if (!_serverConfig.isConfigured) {
+      throw const HttpException('请先绑定个人服务器以使用订单截图导入');
+    }
+    return apiClient.parseOrderScreenshot(_serverConfig, file);
+  }
+
   Future<String> generateSticker({
     required String name,
     String brand = '',

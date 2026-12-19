@@ -92,3 +92,38 @@ func (h *Handler) AIGenerateSticker(w http.ResponseWriter, r *http.Request) {
 		"imageModelUsed": modelUsed,
 	})
 }
+
+func (h *Handler) AIParseOrders(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseMultipartForm(14 << 20); err != nil {
+		writeError(w, http.StatusBadRequest, "multipart form too large or invalid")
+		return
+	}
+	file, _, err := r.FormFile("file")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "missing file field")
+		return
+	}
+	defer file.Close()
+
+	data, err := io.ReadAll(io.LimitReader(file, 14<<20))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "read image failed")
+		return
+	}
+	mime := http.DetectContentType(data)
+	if !strings.HasPrefix(mime, "image/") {
+		writeError(w, http.StatusUnsupportedMediaType, "only image files are supported")
+		return
+	}
+
+	res, err := h.aiSvc.ParseOrderScreenshot(r.Context(), data, mime)
+	if errors.Is(err, ai.ErrNotConfigured) {
+		writeError(w, http.StatusPreconditionFailed, "尚未配置 Gemini API Key，请先在设置页填入")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}

@@ -188,6 +188,9 @@ class AppViewModel extends ChangeNotifier {
   Future<AiRecognizeResult> recognizePhoto(File file) =>
       _repo.recognizePhoto(file);
 
+  Future<ParseOrdersResponse> parseOrderScreenshot(File file) =>
+      _repo.parseOrderScreenshot(file);
+
   Future<String> generateSticker({
     required String name,
     String brand = '',

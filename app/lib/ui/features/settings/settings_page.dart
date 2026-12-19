@@ -1,3 +1,4 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -6,6 +7,7 @@ import '../../../data/services/update_service.dart';
 import '../../core/theme.dart';
 import '../../core/widgets.dart';
 import '../app_view_model.dart';
+import '../items/order_import_page.dart';
 import 'update_sheet.dart';
 
 class SettingsPage extends StatefulWidget {
@@ -481,9 +483,20 @@ class _SettingsPageState extends State<SettingsPage> {
             child: Column(
               children: [
                 SpecRow(
+                  label: '平台订单截图批量导入（京东 / 转转…）',
+                  value: '去导入',
+                  showDivider: false,
+                  onTap: () {
+                    Navigator.of(context).push(
+                      CupertinoPageRoute(
+                        builder: (_) => OrderImportPage(vm: vm),
+                      ),
+                    );
+                  },
+                ),
+                SpecRow(
                   label: '复制全量 JSON 备份',
                   value: '导出',
-                  showDivider: false,
                   onTap: () {
                     Clipboard.setData(ClipboardData(text: vm.exportBackupJson()));
                     ScaffoldMessenger.of(context).showSnackBar(

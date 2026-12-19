@@ -92,6 +92,104 @@ class AiRecognizeResult {
   }
 }
 
+class ParsedOrderItem {
+  const ParsedOrderItem({
+    required this.name,
+    required this.brand,
+    required this.category,
+    required this.price,
+    required this.purchaseDate,
+    required this.platform,
+    required this.orderStatus,
+    required this.isConsumable,
+    required this.room,
+    required this.container,
+    required this.note,
+  });
+
+  final String name;
+  final String brand;
+  final String category;
+  final double price;
+  final String purchaseDate;
+  final String platform;
+  final String orderStatus; // completed | cancelled
+  final bool isConsumable;
+  final String room;
+  final String container;
+  final String note;
+
+  bool get isCancelled => orderStatus == 'cancelled';
+
+  ParsedOrderItem copyWith({
+    String? name,
+    String? brand,
+    String? category,
+    double? price,
+    String? purchaseDate,
+    String? platform,
+    String? orderStatus,
+    bool? isConsumable,
+    String? room,
+    String? container,
+    String? note,
+  }) {
+    return ParsedOrderItem(
+      name: name ?? this.name,
+      brand: brand ?? this.brand,
+      category: category ?? this.category,
+      price: price ?? this.price,
+      purchaseDate: purchaseDate ?? this.purchaseDate,
+      platform: platform ?? this.platform,
+      orderStatus: orderStatus ?? this.orderStatus,
+      isConsumable: isConsumable ?? this.isConsumable,
+      room: room ?? this.room,
+      container: container ?? this.container,
+      note: note ?? this.note,
+    );
+  }
+
+  factory ParsedOrderItem.fromJson(Map<String, dynamic> json) {
+    return ParsedOrderItem(
+      name: json['name'] as String? ?? '',
+      brand: json['brand'] as String? ?? '自选',
+      category: json['category'] as String? ?? '生活',
+      price: (json['price'] as num?)?.toDouble() ?? 0,
+      purchaseDate: json['purchaseDate'] as String? ?? '',
+      platform: json['platform'] as String? ?? '其他',
+      orderStatus: json['orderStatus'] as String? ?? 'completed',
+      isConsumable: json['isConsumable'] as bool? ?? false,
+      room: json['room'] as String? ?? '书房',
+      container: json['container'] as String? ?? '待整理',
+      note: json['note'] as String? ?? '',
+    );
+  }
+}
+
+class ParseOrdersResponse {
+  const ParseOrdersResponse({
+    required this.orders,
+    required this.platform,
+    this.visionModel = '',
+  });
+
+  final List<ParsedOrderItem> orders;
+  final String platform;
+  final String visionModel;
+
+  factory ParseOrdersResponse.fromJson(Map<String, dynamic> json) {
+    final raw = json['orders'] as List<dynamic>? ?? const [];
+    return ParseOrdersResponse(
+      orders: raw
+          .map((e) => ParsedOrderItem.fromJson(e as Map<String, dynamic>))
+          .where((o) => o.name.trim().isNotEmpty)
+          .toList(),
+      platform: json['platform'] as String? ?? '其他',
+      visionModel: json['visionModel'] as String? ?? '',
+    );
+  }
+}
+
 class ApiClient {
   ApiClient({http.Client? client}) : _client = client ?? http.Client();
 
@@ -292,6 +390,26 @@ class ApiClient {
     _ensureOk(res);
     final body = jsonDecode(res.body) as Map<String, dynamic>;
     return body['stickerUrl'] as String? ?? '';
+  }
+
+  Future<ParseOrdersResponse> parseOrderScreenshot(
+    ServerConfig cfg,
+    File file,
+  ) async {
+    final req = http.MultipartRequest(
+      'POST',
+      Uri.parse('${cfg.normalizedBaseUrl}/api/v1/ai/parse-orders'),
+    );
+    if (cfg.apiToken.trim().isNotEmpty) {
+      req.headers['Authorization'] = 'Bearer ${cfg.apiToken.trim()}';
+    }
+    req.files.add(await http.MultipartFile.fromPath('file', file.path));
+    final streamed = await req.send().timeout(const Duration(seconds: 70));
+    final res = await http.Response.fromStream(streamed);
+    _ensureOk(res);
+    return ParseOrdersResponse.fromJson(
+      jsonDecode(res.body) as Map<String, dynamic>,
+    );
   }
 
   Future<DuwuSnapshot> importSnapshot(ServerConfig cfg, DuwuSnapshot snap) async {

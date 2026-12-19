@@ -10,6 +10,7 @@ import '../../core/theme.dart';
 import '../../core/widgets.dart';
 import '../app_view_model.dart';
 import '../settings/settings_page.dart';
+import 'order_import_page.dart';
 
 Future<void> showAddItemSheet(BuildContext context, AppViewModel vm) {
   return showModalBottomSheet<void>(
@@ -357,6 +358,34 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
                     ),
                   ),
                 ],
+              ),
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                height: 38,
+                child: TextButton.icon(
+                  style: TextButton.styleFrom(
+                    backgroundColor: c.surfaceSubtle.withValues(alpha: 0.65),
+                    foregroundColor: c.inkSecondary,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(11),
+                    ),
+                  ),
+                  onPressed: () {
+                    final nav = Navigator.of(context);
+                    nav.pop();
+                    nav.push(
+                      CupertinoPageRoute(
+                        builder: (_) => OrderImportPage(vm: widget.vm),
+                      ),
+                    );
+                  },
+                  icon: const Icon(Icons.receipt_long_outlined, size: 15),
+                  label: const Text(
+                    '京东 / 转转 / 淘宝等订单截图批量导入 →',
+                    style: TextStyle(fontSize: 12.5),
+                  ),
+                ),
               ),
             ],
 
