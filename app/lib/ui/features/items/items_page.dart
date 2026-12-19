@@ -7,6 +7,7 @@ import '../../core/theme.dart';
 import '../../core/widgets.dart';
 import '../app_view_model.dart';
 import '../settings/settings_page.dart';
+import '../share/share_poster_page.dart';
 import 'item_detail_page.dart';
 
 class ItemsPage extends StatefulWidget {
@@ -336,6 +337,15 @@ class _ItemsPageState extends State<ItemsPage> {
           tooltip: '搜索',
         ),
         IconButton(
+          icon: Icon(Icons.ios_share_rounded, size: 19, color: c.inkSecondary),
+          onPressed: () => Navigator.of(context).push(
+            CupertinoPageRoute(
+              builder: (_) => SharePosterPage(vm: vm),
+            ),
+          ),
+          tooltip: '长图分享',
+        ),
+        IconButton(
           icon: Icon(
             vm.gridLayout
                 ? Icons.view_agenda_outlined
@@ -516,11 +526,11 @@ class _ItemsPageState extends State<ItemsPage> {
                       ),
                       TextButton(
                         onPressed: () {
-                          vm.toggleDarkMode();
+                          vm.cycleThemeMode();
                           Navigator.pop(ctx);
                         },
                         child: Text(
-                          vm.darkMode ? '浅色纸感' : '深色墨黑',
+                          '外观：${vm.themeModeLabel}',
                           style: TextStyle(fontSize: 13.5, color: c.inkSecondary),
                         ),
                       ),

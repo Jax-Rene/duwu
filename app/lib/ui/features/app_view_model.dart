@@ -1,6 +1,6 @@
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
 
 import '../../data/repositories/duwu_repository.dart';
 import '../../data/services/api_client.dart';
@@ -30,7 +30,17 @@ class AppViewModel extends ChangeNotifier {
   bool get initialized => _initialized;
   bool get syncing => _syncing;
   String? get lastSyncError => _lastSyncError;
-  bool get darkMode => _repo.darkMode;
+  ThemeMode get themeMode => _repo.themeMode;
+  String get themeModeLabel {
+    switch (_repo.themeMode) {
+      case ThemeMode.light:
+        return '浅色纸感';
+      case ThemeMode.dark:
+        return '深色墨黑';
+      case ThemeMode.system:
+        return '跟随系统';
+    }
+  }
   ServerConfig get serverConfig => _repo.serverConfig;
   bool get privacyMode => _privacyMode;
   bool get gridLayout => _gridLayout;
@@ -113,9 +123,18 @@ class AppViewModel extends ChangeNotifier {
     }
   }
 
-  Future<void> toggleDarkMode() async {
-    await _repo.setDarkMode(!_repo.darkMode);
+  Future<void> setThemeMode(ThemeMode mode) async {
+    await _repo.setThemeMode(mode);
     notifyListeners();
+  }
+
+  Future<void> cycleThemeMode() async {
+    final next = switch (_repo.themeMode) {
+      ThemeMode.system => ThemeMode.light,
+      ThemeMode.light => ThemeMode.dark,
+      ThemeMode.dark => ThemeMode.system,
+    };
+    await setThemeMode(next);
   }
 
   void togglePrivacy() {

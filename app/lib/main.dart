@@ -31,16 +31,20 @@ class DuwuApp extends StatelessWidget {
     return ListenableBuilder(
       listenable: vm,
       builder: (context, _) {
-        final isDark = vm.darkMode;
-        SystemChrome.setSystemUIOverlayStyle(
-          isDark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark,
-        );
+        final mode = vm.themeMode;
         return MaterialApp(
           title: '渡物',
           debugShowCheckedModeBanner: false,
           theme: DuwuTheme.build(false),
           darkTheme: DuwuTheme.build(true),
-          themeMode: isDark ? ThemeMode.dark : ThemeMode.light,
+          themeMode: mode,
+          builder: (ctx, child) {
+            final isDark = Theme.of(ctx).brightness == Brightness.dark;
+            SystemChrome.setSystemUIOverlayStyle(
+              isDark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark,
+            );
+            return child ?? const SizedBox.shrink();
+          },
           home: HomeShell(vm: vm),
         );
       },

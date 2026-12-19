@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/material.dart';
+
 import '../../domain/models/item.dart';
 import '../../domain/models/wish.dart';
 import '../services/api_client.dart';
@@ -25,21 +27,43 @@ class DuwuRepository {
     resistedCount: 0,
   );
   ServerConfig _serverConfig = const ServerConfig();
-  bool _darkMode = false;
+  ThemeMode _themeMode = ThemeMode.system;
 
   DuwuSnapshot get snapshot => _snapshot;
   ServerConfig get serverConfig => _serverConfig;
-  bool get darkMode => _darkMode;
+  ThemeMode get themeMode => _themeMode;
 
   Future<void> init() async {
     _snapshot = await storage.loadSnapshot();
     _serverConfig = await storage.loadServerConfig();
-    _darkMode = await storage.loadDarkMode();
+    _themeMode = _parseThemeMode(await storage.loadThemeMode());
   }
 
-  Future<void> setDarkMode(bool dark) async {
-    _darkMode = dark;
-    await storage.saveDarkMode(dark);
+  Future<void> setThemeMode(ThemeMode mode) async {
+    _themeMode = mode;
+    await storage.saveThemeMode(_encodeThemeMode(mode));
+  }
+
+  ThemeMode _parseThemeMode(String raw) {
+    switch (raw) {
+      case 'light':
+        return ThemeMode.light;
+      case 'dark':
+        return ThemeMode.dark;
+      default:
+        return ThemeMode.system;
+    }
+  }
+
+  String _encodeThemeMode(ThemeMode mode) {
+    switch (mode) {
+      case ThemeMode.light:
+        return 'light';
+      case ThemeMode.dark:
+        return 'dark';
+      case ThemeMode.system:
+        return 'system';
+    }
   }
 
   Future<void> saveServerConfig(ServerConfig config) async {

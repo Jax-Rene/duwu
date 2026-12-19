@@ -1,8 +1,12 @@
 package com.duwu.duwu_app
 
+import android.content.ClipData
+import android.content.ContentValues
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -23,7 +27,7 @@ class MainActivity : FlutterActivity() {
                         val abi = Build.SUPPORTED_ABIS.firstOrNull() ?: ""
                         result.success(
                             mapOf(
-                                "version" to (pkgInfo.versionName ?: "0.2.0"),
+                                "version" to (pkgInfo.versionName ?: "0.6.0"),
                                 "abi" to abi,
                                 "updatesDir" to updatesDir.absolutePath
                             )
@@ -41,6 +45,44 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.duwu.app/share")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "saveImageToGallery" -> {
+                        val bytes = call.argument<ByteArray>("bytes")
+                        val fileName = call.argument<String>("fileName")
+                            ?: "duwu_share_${System.currentTimeMillis()}.png"
+                        if (bytes == null || bytes.isEmpty()) {
+                            result.error("EMPTY_BYTES", "Image bytes are empty", null)
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            val savedLocation = savePngToGallery(bytes, fileName)
+                            result.success(savedLocation)
+                        } catch (e: Exception) {
+                            result.error("SAVE_FAILED", e.message ?: "Save failed", null)
+                        }
+                    }
+                    "shareImage" -> {
+                        val bytes = call.argument<ByteArray>("bytes")
+                        val fileName = call.argument<String>("fileName")
+                            ?: "duwu_share_${System.currentTimeMillis()}.png"
+                        val title = call.argument<String>("title") ?: "分享渡物长图"
+                        if (bytes == null || bytes.isEmpty()) {
+                            result.error("EMPTY_BYTES", "Image bytes are empty", null)
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            sharePng(bytes, fileName, title)
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.error("SHARE_FAILED", e.message ?: "Share failed", null)
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
     }
 
     override fun onResume() {
@@ -53,6 +95,60 @@ class MainActivity : FlutterActivity() {
             pendingApkPath = null
             launchPackageInstaller(pending)
         }
+    }
+
+    private fun savePngToGallery(bytes: ByteArray, fileName: String): String {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                put(
+                    MediaStore.Images.Media.RELATIVE_PATH,
+                    "${Environment.DIRECTORY_PICTURES}/Duwu"
+                )
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val resolver = contentResolver
+            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("Failed to create MediaStore entry")
+            resolver.openOutputStream(uri)?.use { out ->
+                out.write(bytes)
+                out.flush()
+            } ?: throw IllegalStateException("Failed to open output stream")
+            values.clear()
+            values.put(MediaStore.Images.Media.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+            return "相册/Duwu/$fileName"
+        }
+
+        val dir = getExternalFilesDir(Environment.DIRECTORY_PICTURES) ?: cacheDir
+        val outFile = File(dir, fileName)
+        outFile.writeBytes(bytes)
+        return outFile.absolutePath
+    }
+
+    private fun sharePng(bytes: ByteArray, fileName: String, title: String) {
+        val sharesDir = File(cacheDir, "shares").apply { mkdirs() }
+        // Clean stale share temp images older than 1 hour
+        sharesDir.listFiles()?.forEach { f ->
+            if (System.currentTimeMillis() - f.lastModified() > 3600_000L) {
+                f.delete()
+            }
+        }
+        val file = File(sharesDir, fileName)
+        file.writeBytes(bytes)
+
+        val uri = Uri.parse("content://$packageName.apkprovider/${file.name}")
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "image/png"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = ClipData.newRawUri("duwu_poster", uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(sendIntent, title).apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startActivity(chooser)
     }
 
     private fun triggerInstall(path: String): String {

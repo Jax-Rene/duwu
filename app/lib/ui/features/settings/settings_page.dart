@@ -8,6 +8,7 @@ import '../../core/theme.dart';
 import '../../core/widgets.dart';
 import '../app_view_model.dart';
 import '../items/order_import_page.dart';
+import '../share/share_poster_page.dart';
 import 'update_sheet.dart';
 
 class SettingsPage extends StatefulWidget {
@@ -495,6 +496,17 @@ class _SettingsPageState extends State<SettingsPage> {
                   },
                 ),
                 SpecRow(
+                  label: '生成藏品长图分享（3 套风格）',
+                  value: '去生成',
+                  onTap: () {
+                    Navigator.of(context).push(
+                      CupertinoPageRoute(
+                        builder: (_) => SharePosterPage(vm: vm),
+                      ),
+                    );
+                  },
+                ),
+                SpecRow(
                   label: '复制全量 JSON 备份',
                   value: '导出',
                   onTap: () {
@@ -504,10 +516,68 @@ class _SettingsPageState extends State<SettingsPage> {
                     );
                   },
                 ),
-                SpecRow(
-                  label: '外观模式',
-                  value: vm.darkMode ? '深色墨黑' : '浅色纸感',
-                  onTap: vm.toggleDarkMode,
+                Container(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+                  decoration: BoxDecoration(
+                    border: Border(top: BorderSide(color: c.hairline, width: 0.6)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '外观模式',
+                        style: TextStyle(fontSize: 14, color: c.ink),
+                      ),
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.all(3),
+                        decoration: BoxDecoration(
+                          color: c.surfaceSubtle,
+                          borderRadius: BorderRadius.circular(11),
+                        ),
+                        child: Row(
+                          children: [
+                            for (final opt in [
+                              (ThemeMode.system, '跟随系统'),
+                              (ThemeMode.light, '浅色纸感'),
+                              (ThemeMode.dark, '深色墨黑'),
+                            ])
+                              Expanded(
+                                child: GestureDetector(
+                                  onTap: () async {
+                                    await vm.setThemeMode(opt.$1);
+                                    if (mounted) setState(() {});
+                                  },
+                                  child: AnimatedContainer(
+                                    duration: const Duration(milliseconds: 160),
+                                    padding: const EdgeInsets.symmetric(vertical: 7),
+                                    decoration: BoxDecoration(
+                                      color: vm.themeMode == opt.$1
+                                          ? c.surface
+                                          : Colors.transparent,
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    alignment: Alignment.center,
+                                    child: Text(
+                                      opt.$2,
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: vm.themeMode == opt.$1
+                                            ? FontWeight.w600
+                                            : FontWeight.w400,
+                                        color: vm.themeMode == opt.$1
+                                            ? c.ink
+                                            : c.inkSecondary,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
                 SpecRow(
                   label: '清空本地缓存数据',

@@ -7,6 +7,7 @@ import '../../core/theme.dart';
 import '../../core/widgets.dart';
 import '../app_view_model.dart';
 import '../items/item_detail_page.dart';
+import '../share/share_poster_page.dart';
 
 class SpacesPage extends StatelessWidget {
   const SpacesPage({super.key, required this.vm});
@@ -168,6 +169,20 @@ class _RoomDetailPage extends StatelessWidget {
             backgroundColor: c.canvas,
             title: Text(roomName, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w500)),
             centerTitle: true,
+            actions: [
+              IconButton(
+                icon: Icon(Icons.ios_share_rounded, size: 19, color: c.inkSecondary),
+                tooltip: '分享该空间长图',
+                onPressed: () => Navigator.of(context).push(
+                  CupertinoPageRoute(
+                    builder: (_) => SharePosterPage(
+                      vm: vm,
+                      initialRoom: roomName,
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ),
           body: ListView(
             padding: const EdgeInsets.fromLTRB(20, 12, 20, 36),

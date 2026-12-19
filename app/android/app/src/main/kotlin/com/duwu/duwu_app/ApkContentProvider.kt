@@ -15,13 +15,15 @@ class ApkContentProvider : ContentProvider() {
 
     private fun resolveFile(uri: Uri): File {
         val ctx = context ?: throw FileNotFoundException("No context")
-        val baseDir = File(ctx.cacheDir, "updates").canonicalFile
         val name = uri.lastPathSegment ?: throw FileNotFoundException("Missing filename")
-        val target = File(baseDir, name).canonicalFile
-        if (!target.path.startsWith(baseDir.path + File.separator) || !target.exists()) {
-            throw FileNotFoundException("APK not found: $name")
+        for (dirName in listOf("shares", "updates")) {
+            val baseDir = File(ctx.cacheDir, dirName).canonicalFile
+            val target = File(baseDir, name).canonicalFile
+            if (target.path.startsWith(baseDir.path + File.separator) && target.exists()) {
+                return target
+            }
         }
-        return target
+        throw FileNotFoundException("File not found: $name")
     }
 
     override fun query(
@@ -43,7 +45,14 @@ class ApkContentProvider : ContentProvider() {
         return MatrixCursor(cols, 1).apply { addRow(values) }
     }
 
-    override fun getType(uri: Uri): String = "application/vnd.android.package-archive"
+    override fun getType(uri: Uri): String {
+        val name = uri.lastPathSegment?.lowercase() ?: ""
+        return when {
+            name.endsWith(".png") -> "image/png"
+            name.endsWith(".jpg") || name.endsWith(".jpeg") -> "image/jpeg"
+            else -> "application/vnd.android.package-archive"
+        }
+    }
 
     override fun insert(uri: Uri, values: ContentValues?): Uri? = null
 

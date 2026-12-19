@@ -12,6 +12,7 @@ class LocalStorageService {
   static const _kServerUrl = 'duwu_server_url';
   static const _kApiToken = 'duwu_api_token';
   static const _kDarkMode = 'duwu_dark_mode';
+  static const _kThemeMode = 'duwu_theme_mode';
 
   Future<DuwuSnapshot> loadSnapshot() async {
     final prefs = await SharedPreferences.getInstance();
@@ -72,14 +73,24 @@ class LocalStorageService {
     await prefs.setString(_kApiToken, config.apiToken.trim());
   }
 
-  Future<bool> loadDarkMode() async {
+  Future<String> loadThemeMode() async {
     final prefs = await SharedPreferences.getInstance();
-    return prefs.getBool(_kDarkMode) ?? false;
+    final saved = prefs.getString(_kThemeMode);
+    if (saved == 'light' || saved == 'dark' || saved == 'system') {
+      return saved!;
+    }
+    if (prefs.containsKey(_kDarkMode)) {
+      return (prefs.getBool(_kDarkMode) ?? false) ? 'dark' : 'light';
+    }
+    return 'system';
   }
 
-  Future<void> saveDarkMode(bool isDark) async {
+  Future<void> saveThemeMode(String mode) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(_kDarkMode, isDark);
+    await prefs.setString(_kThemeMode, mode);
+    if (mode == 'dark' || mode == 'light') {
+      await prefs.setBool(_kDarkMode, mode == 'dark');
+    }
   }
 
   DuwuSnapshot createEmptySnapshot() {
