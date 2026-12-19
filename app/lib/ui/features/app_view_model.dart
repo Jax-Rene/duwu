@@ -191,6 +191,12 @@ class AppViewModel extends ChangeNotifier {
   Future<ParseOrdersResponse> parseOrderScreenshot(File file) =>
       _repo.parseOrderScreenshot(file);
 
+  Future<ParsedLinkItem> parseEcommerceLink(
+    String text, {
+    bool generateSticker = true,
+  }) =>
+      _repo.parseEcommerceLink(text, generateSticker: generateSticker);
+
   Future<String> generateSticker({
     required String name,
     String brand = '',

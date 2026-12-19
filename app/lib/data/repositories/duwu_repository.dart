@@ -114,6 +114,20 @@ class DuwuRepository {
     return apiClient.parseOrderScreenshot(_serverConfig, file);
   }
 
+  Future<ParsedLinkItem> parseEcommerceLink(
+    String text, {
+    bool generateSticker = true,
+  }) {
+    if (!_serverConfig.isConfigured) {
+      throw const HttpException('请先绑定个人服务器以解析商品链接');
+    }
+    return apiClient.parseEcommerceLink(
+      _serverConfig,
+      text,
+      generateSticker: generateSticker,
+    );
+  }
+
   Future<String> generateSticker({
     required String name,
     String brand = '',

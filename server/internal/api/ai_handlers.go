@@ -127,3 +127,33 @@ func (h *Handler) AIParseOrders(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, res)
 }
+
+func (h *Handler) AIParseLink(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Text            string `json:"text"`
+		GenerateSticker *bool  `json:"generateSticker"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	if strings.TrimSpace(body.Text) == "" {
+		writeError(w, http.StatusBadRequest, "text is required")
+		return
+	}
+	genSticker := true
+	if body.GenerateSticker != nil {
+		genSticker = *body.GenerateSticker
+	}
+
+	res, err := h.aiSvc.ParseEcommerceLink(r.Context(), body.Text, genSticker)
+	if errors.Is(err, ai.ErrNotConfigured) {
+		writeError(w, http.StatusPreconditionFailed, "尚未配置 Gemini API Key，请先在设置页填入")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}

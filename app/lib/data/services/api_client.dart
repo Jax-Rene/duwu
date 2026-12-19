@@ -190,6 +190,44 @@ class ParseOrdersResponse {
   }
 }
 
+class ParsedLinkItem {
+  const ParsedLinkItem({
+    required this.name,
+    required this.brand,
+    required this.category,
+    required this.price,
+    required this.platform,
+    required this.reason,
+    required this.sourceUrl,
+    this.stickerUrl = '',
+    this.warning = '',
+  });
+
+  final String name;
+  final String brand;
+  final String category;
+  final double price;
+  final String platform;
+  final String reason;
+  final String sourceUrl;
+  final String stickerUrl;
+  final String warning;
+
+  factory ParsedLinkItem.fromJson(Map<String, dynamic> json) {
+    return ParsedLinkItem(
+      name: json['name'] as String? ?? '',
+      brand: json['brand'] as String? ?? '自选',
+      category: json['category'] as String? ?? '数码',
+      price: (json['price'] as num?)?.toDouble() ?? 0,
+      platform: json['platform'] as String? ?? '其他',
+      reason: json['reason'] as String? ?? '',
+      sourceUrl: json['sourceUrl'] as String? ?? '',
+      stickerUrl: json['stickerUrl'] as String? ?? '',
+      warning: json['warning'] as String? ?? '',
+    );
+  }
+}
+
 class ApiClient {
   ApiClient({http.Client? client}) : _client = client ?? http.Client();
 
@@ -408,6 +446,27 @@ class ApiClient {
     final res = await http.Response.fromStream(streamed);
     _ensureOk(res);
     return ParseOrdersResponse.fromJson(
+      jsonDecode(res.body) as Map<String, dynamic>,
+    );
+  }
+
+  Future<ParsedLinkItem> parseEcommerceLink(
+    ServerConfig cfg,
+    String text, {
+    bool generateSticker = true,
+  }) async {
+    final res = await _client
+        .post(
+          Uri.parse('${cfg.normalizedBaseUrl}/api/v1/ai/parse-link'),
+          headers: _headers(cfg),
+          body: jsonEncode({
+            'text': text,
+            'generateSticker': generateSticker,
+          }),
+        )
+        .timeout(const Duration(seconds: 75));
+    _ensureOk(res);
+    return ParsedLinkItem.fromJson(
       jsonDecode(res.body) as Map<String, dynamic>,
     );
   }
