@@ -93,3 +93,79 @@ func TestRecognizeAndIllustrateWithFallback(t *testing.T) {
 		t.Fatalf("expected non-empty urls: %+v", res)
 	}
 }
+
+func TestSubjectRescueAndFlexibleJSON(t *testing.T) {
+	fakeJpeg := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46}
+	rescueJpeg := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x47, 0x01}
+	fakeB64 := base64.StdEncoding.EncodeToString(rescueJpeg)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		model, _ := req["model"].(string)
+		inputs, _ := req["input"].([]any)
+		hasImageInput := false
+		for _, part := range inputs {
+			if m, ok := part.(map[string]any); ok && m["type"] == "image" {
+				hasImageInput = true
+			}
+		}
+
+		if model == "gemini-4-hydrogen" {
+			// Return prose-wrapped JSON with string price & unknown brand
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":     "v1_vision",
+				"status": "completed",
+				"steps": []map[string]any{
+					{
+						"type": "model_output",
+						"content": []map[string]any{
+							{
+								"type": "text",
+								"text": "识别结果如下：\n```json\n{\"name\":\"黑色陶瓷马克杯\",\"brand\":\"未知\",\"category\":\"日用器皿\",\"estimatedPrice\":\"约¥128\",\"room\":\"客厅\",\"container\":\"茶几\",\"note\":\"哑光釉面手感温润的日常水杯。\"}\n```",
+							},
+						},
+					},
+				},
+			})
+			return
+		}
+
+		// Photo-to-sticker fails on all image models, text-to-sticker rescue succeeds!
+		if hasImageInput {
+			http.Error(w, "image edit refused", http.StatusServiceUnavailable)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":     "v1_rescue",
+			"status": "completed",
+			"steps": []map[string]any{
+				{
+					"type": "model_output",
+					"content": []map[string]any{
+						{
+							"type":      "image",
+							"mime_type": "image/jpeg",
+							"data":      fakeB64,
+						},
+					},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	svc := ai.NewService(t.TempDir(), t.TempDir())
+	_, _ = svc.SaveConfig(ai.Config{APIKey: "AIzaTestKey123456", BaseURL: srv.URL})
+
+	res, err := svc.RecognizeAndIllustrate(context.Background(), fakeJpeg, "image/jpeg")
+	if err != nil {
+		t.Fatalf("recognize with rescue failed: %v", err)
+	}
+	if res.Item.Name != "黑色陶瓷马克杯" || res.Item.Brand != "自选" || res.Item.Category != "生活" || res.Item.EstimatedPrice != 128 {
+		t.Fatalf("unexpected flexible item: %+v", res.Item)
+	}
+	if res.StickerURL == "" || res.StickerURL == res.OriginalURL {
+		t.Fatalf("expected rescued sticker url, got %+v", res)
+	}
+}

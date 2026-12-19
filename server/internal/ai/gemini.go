@@ -10,9 +10,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -27,15 +30,26 @@ const (
 
 var (
 	ErrNotConfigured = errors.New("GEMINI_API_KEY is not configured")
-	visionFallbacks  = []string{
+	rePriceDigits    = regexp.MustCompile(`[0-9]+(?:\.[0-9]+)?`)
+	validCategories  = map[string]bool{
+		"数码": true,
+		"摄影": true,
+		"家居": true,
+		"穿戴": true,
+		"生活": true,
+		"出行": true,
+	}
+	visionFallbacks = []string{
 		"gemini-4-hydrogen",
 		"gemini-3.5-flash-lite",
 		"gemini-3-flash-preview",
 		"gemini-3.1-flash-lite-preview",
+		"gemini-3.5-flash",
 	}
 	imageFallbacks = []string{
 		"gemini-nano-banana-3",
 		"gemini-nano-banana-2.1",
+		"gemini-3.1-flash-image",
 		"gemini-3.1-flash-lite-image",
 	}
 )
@@ -214,6 +228,7 @@ func (s *Service) RecognizeAndIllustrate(ctx context.Context, imgBytes []byte, m
 		return RecognizeResult{}, fmt.Errorf("save original photo: %w", err)
 	}
 
+	start := time.Now()
 	imgB64 := base64.StdEncoding.EncodeToString(imgBytes)
 
 	var (
@@ -243,12 +258,42 @@ func (s *Service) RecognizeAndIllustrate(ctx context.Context, imgBytes []byte, m
 	}()
 	wg.Wait()
 
+	// Rescue path: if image-to-sticker failed (e.g. cluttered/reflective photo or
+	// transient image-edit refusal) but vision succeeded and it's not a Free Tier
+	// quota lock, automatically draw the die-cut sticker from the recognized subject.
+	if stickerErr != nil && recErr == nil && strings.TrimSpace(recItem.Name) != "" && !isFreeTierZeroError(stickerErr) {
+		log.Printf("[ai] photo-to-sticker failed (%v), attempting text-to-sticker rescue for %q", stickerErr, recItem.Name)
+		desc := strings.TrimSpace(strings.Join([]string{recItem.Brand, recItem.Name}, " "))
+		if recItem.Note != "" {
+			desc += " - " + recItem.Note
+		}
+		if rescueBytes, rescueMime, modelUsed, rescueErr := s.generateHandDrawnSticker(ctx, cfg, "", "", desc); rescueErr == nil {
+			if url, saveErr := s.saveUploadBytes(rescueBytes, extFromMime(rescueMime)); saveErr == nil {
+				stickerURL = url
+				imageModelHit = modelUsed + " (subject-rescue)"
+				stickerErr = nil
+			}
+		} else {
+			log.Printf("[ai] text-to-sticker rescue also failed: %v", rescueErr)
+		}
+	}
+
 	if recErr != nil && stickerErr != nil {
+		log.Printf("[ai] recognize failed in %s: vision=%v; sticker=%v", time.Since(start).Round(time.Millisecond), recErr, stickerErr)
 		return RecognizeResult{}, fmt.Errorf("vision: %s; sticker: %s", friendlyAIError(recErr), friendlyAIError(stickerErr))
 	}
 
 	if visionModelHit == "" {
 		visionModelHit = cfg.VisionModel
+	}
+	if recErr != nil {
+		// Sticker succeeded — keep a clean default item shell so user only types the name
+		if recItem.Category == "" {
+			recItem.Category = "生活"
+		}
+		if recItem.Room == "" {
+			recItem.Room = "书房"
+		}
 	}
 	res := RecognizeResult{
 		Item:           recItem,
@@ -258,11 +303,13 @@ func (s *Service) RecognizeAndIllustrate(ctx context.Context, imgBytes []byte, m
 		ImageModelUsed: imageModelHit,
 	}
 	if recErr != nil {
-		res.Warning = "物品文字识别失败，请手动补充名称：" + friendlyAIError(recErr)
+		res.Warning = "已生成手绘贴纸，物品名称识别暂未命中，请顺手补充名称"
 	} else if stickerErr != nil {
 		res.StickerURL = origURL
 		res.Warning = "已自动识别物品信息；" + friendlyAIError(stickerErr)
 	}
+	log.Printf("[ai] recognize ok in %s vision=%s image=%s name=%q warn=%q",
+		time.Since(start).Round(time.Millisecond), res.VisionModel, res.ImageModelUsed, res.Item.Name, res.Warning)
 	return res, nil
 }
 
@@ -348,6 +395,14 @@ func (s *Service) postInteraction(ctx context.Context, cfg Config, payload map[s
 	return &parsed, resp.StatusCode, nil
 }
 
+func isFreeTierZeroError(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "free tier") && strings.Contains(lower, "limit: 0")
+}
+
 func friendlyAIError(err error) string {
 	if err == nil {
 		return ""
@@ -360,19 +415,103 @@ func friendlyAIError(err error) string {
 	if strings.Contains(lower, "service_unavailable") || strings.Contains(lower, "high demand") {
 		return "Gemini 模型当前高负载，请稍后重试。"
 	}
+	if strings.Contains(lower, "context deadline exceeded") || strings.Contains(lower, "timeout") {
+		return "模型响应超时，请稍后再试一次。"
+	}
 	return msg
 }
 
+func parseRecognizedItem(raw string) (RecognizedItem, error) {
+	text := strings.TrimSpace(raw)
+	// Strip markdown fences or surrounding prose by extracting outermost {...}
+	if start := strings.IndexByte(text, '{'); start >= 0 {
+		if end := strings.LastIndexByte(text, '}'); end > start {
+			text = text[start : end+1]
+		}
+	}
+
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(text), &obj); err != nil {
+		return RecognizedItem{}, err
+	}
+
+	strField := func(k string) string {
+		if v, ok := obj[k]; ok && v != nil {
+			return strings.TrimSpace(fmt.Sprint(v))
+		}
+		return ""
+	}
+
+	price := 0.0
+	if rawPrice, ok := obj["estimatedPrice"]; ok && rawPrice != nil {
+		switch v := rawPrice.(type) {
+		case float64:
+			price = v
+		case int:
+			price = float64(v)
+		case string:
+			cleaned := strings.ReplaceAll(v, ",", "")
+			if m := rePriceDigits.FindString(cleaned); m != "" {
+				if parsed, err := strconv.ParseFloat(m, 64); err == nil {
+					price = parsed
+				}
+			}
+		}
+	}
+
+	item := RecognizedItem{
+		Name:           strField("name"),
+		Brand:          strField("brand"),
+		Category:       normalizeCategory(strField("category")),
+		EstimatedPrice: price,
+		Room:           strField("room"),
+		Container:      strField("container"),
+		Note:           strField("note"),
+	}
+	if item.Name == "" {
+		return RecognizedItem{}, errors.New("vision returned empty item name")
+	}
+	if item.Brand == "" || strings.EqualFold(item.Brand, "unknown") || item.Brand == "未知" || item.Brand == "无" {
+		item.Brand = "自选"
+	}
+	if item.Room == "" {
+		item.Room = "书房"
+	}
+	return item, nil
+}
+
+func normalizeCategory(cat string) string {
+	if validCategories[cat] {
+		return cat
+	}
+	switch {
+	case strings.Contains(cat, "数码"), strings.Contains(cat, "电子"), strings.Contains(cat, "手机"), strings.Contains(cat, "电脑"):
+		return "数码"
+	case strings.Contains(cat, "摄"), strings.Contains(cat, "相机"), strings.Contains(cat, "镜头"):
+		return "摄影"
+	case strings.Contains(cat, "家"), strings.Contains(cat, "桌"), strings.Contains(cat, "灯"):
+		return "家居"
+	case strings.Contains(cat, "穿"), strings.Contains(cat, "表"), strings.Contains(cat, "鞋"), strings.Contains(cat, "衣"), strings.Contains(cat, "包"):
+		return "穿戴"
+	case strings.Contains(cat, "行"), strings.Contains(cat, "旅"), strings.Contains(cat, "车"), strings.Contains(cat, "户外"):
+		return "出行"
+	default:
+		return "生活"
+	}
+}
+
 func (s *Service) recognizeItem(ctx context.Context, cfg Config, imgB64, mimeType string) (RecognizedItem, string, error) {
-	prompt := `你是一个极简个人资产收纳应用「渡物」的视觉识别助手。
-请仔细识别这张照片中的核心物品（如果是电商订单或商品截图，请直接提取截图中的商品名、品牌和价格），返回严格 JSON：
-- name: 简洁准确的中文物品名称（尽量包含具体型号，如 "Lumix S5II 微单相机" 或 "Sony WH-1000XM5 耳机"，不超过 18 字）
-- brand: 品牌名（不确定时写 "自选"）
-- category: 必须严格从 ["数码", "摄影", "家居", "穿戴", "生活", "出行"] 中选一个
-- estimatedPrice: 合理的人民币参考价（纯数字，如 1299；如果是订单截图请提取真实价格）
+	prompt := `你是一个极简个人物品收纳应用「渡物」的视觉识别助手。
+请识别照片中最核心的主体物品（如果是电商订单或商品截图，直接提取截图中的商品名、品牌和价格），返回严格 JSON：
+重要原则：优先准确识别物品主体品类与外观特征；看得清具体型号/品牌就写，看不清具体品牌或型号完全没关系，绝对不要因此拒答或留空，直接给简洁自然的中文主体名即可（如「黑色陶瓷马克杯」「折叠屏智能手机」「棕色皮质卡包」「桌面台灯」）。
+字段要求：
+- name: 简洁准确的中文物品名称（不超过 18 字，看不清型号就写核心外观+品类）
+- brand: 品牌名（看不清或无标时直接写 "自选"）
+- category: 必须从 ["数码", "摄影", "家居", "穿戴", "生活", "出行"] 中选最贴近的一个
+- estimatedPrice: 合理的人民币估算参考价（纯数字，如 299；不确定可按同类常见价估算）
 - room: 推荐存放房间（从 "书房", "客厅", "卧室", "玄关", "随身", "储物间" 中选最合适的）
 - container: 推荐具体位置（如 "桌面", "防潮箱", "床头柜", "通勤包", "咖啡角"）
-- note: 一句简短克制的物志描述（15-28 字，不要营销腔，无 emoji）`
+- note: 一句简短克制的物志描述（12-26 字，描述外观/材质/用途，无营销腔，无 emoji）`
 
 	candidates := []string{cfg.VisionModel}
 	for _, fb := range visionFallbacks {
@@ -416,35 +555,27 @@ func (s *Service) recognizeItem(ctx context.Context, cfg Config, imgB64, mimeTyp
 			},
 		}
 
-		attemptCtx, cancel := context.WithTimeout(ctx, 22*time.Second)
+		attemptCtx, cancel := context.WithTimeout(ctx, 18*time.Second)
 		resp, _, err := s.postInteraction(attemptCtx, cfg, payload)
 		cancel()
 		if err != nil {
+			log.Printf("[ai] vision %s failed: %v", modelName, err)
 			lastErr = fmt.Errorf("%s: %w", modelName, err)
 			continue
 		}
 
 		text := extractOutputText(resp)
 		if text == "" {
+			log.Printf("[ai] vision %s returned empty text", modelName)
 			lastErr = fmt.Errorf("%s: empty vision response", modelName)
 			continue
 		}
-		text = strings.TrimSpace(text)
-		text = strings.TrimPrefix(text, "```json")
-		text = strings.TrimPrefix(text, "```")
-		text = strings.TrimSuffix(text, "```")
-		text = strings.TrimSpace(text)
 
-		var item RecognizedItem
-		if err := json.Unmarshal([]byte(text), &item); err != nil {
+		item, err := parseRecognizedItem(text)
+		if err != nil {
+			log.Printf("[ai] vision %s parse failed: %v", modelName, err)
 			lastErr = fmt.Errorf("%s parse vision json: %w", modelName, err)
 			continue
-		}
-		if item.Category == "" {
-			item.Category = "生活"
-		}
-		if item.Room == "" {
-			item.Room = "书房"
 		}
 		return item, modelName, nil
 	}
@@ -455,9 +586,10 @@ func (s *Service) recognizeItem(ctx context.Context, cfg Config, imgB64, mimeTyp
 func (s *Service) generateHandDrawnSticker(ctx context.Context, cfg Config, imgB64, mimeType, textSubject string) ([]byte, string, string, error) {
 	var prompt string
 	if imgB64 != "" {
-		prompt = `Transform the single main physical object in this photo into a charming die-cut vinyl sticker illustration.
-Art style: bold, crisp dark charcoal hand-inked outlines with clean, vibrant cel-shaded flat gouache color blocks and crisp graphic highlights and shadows, slightly stylized illustrated proportions while faithfully preserving the object's exact silhouette, signature colors, textures, markings, and accessories from the photo.
-Remove the entire original background, shelves, bags, hands, and clutter — isolate ONLY the single main physical object itself (do not add people, extra props, or watermarks).
+		prompt = `Transform the single clearest foreground physical object in this photo into a charming die-cut vinyl sticker illustration.
+Even if the photo is casual, slightly angled, unbranded, dimly lit, or partially held, always identify the single main physical object and draw it cleanly as a complete standalone object.
+Art style: bold, crisp dark charcoal hand-inked outlines with clean, vibrant cel-shaded flat gouache color blocks and crisp graphic highlights and shadows, slightly stylized illustrated proportions while faithfully preserving the object's exact silhouette, signature colors, textures, and accessories from the photo.
+Remove the entire original background, tables, shelves, bags, hands, and clutter — isolate ONLY the single main physical object itself (do not add people, extra props, or watermarks).
 Wrap the isolated illustrated object in a clean, uniform thick white die-cut vinyl sticker border (#FFFFFF) with a crisp subtle outer gray-green edge shadow so it looks like a tactile peel-and-stick die-cut sticker.
 Center the die-cut sticker cleanly with generous 18% empty margin on all four sides against a completely flat, solid, uniform soft off-white background (#F3F3F1). No text overlays, no watermarks.`
 	} else {
@@ -503,13 +635,17 @@ Center the die-cut sticker cleanly with generous 18%% empty margin on all four s
 			"input": inputParts,
 		}
 
-		resp, _, err := s.postInteraction(ctx, cfg, payload)
+		attemptCtx, cancel := context.WithTimeout(ctx, 32*time.Second)
+		resp, _, err := s.postInteraction(attemptCtx, cfg, payload)
+		cancel()
 		if err != nil {
+			log.Printf("[ai] image %s failed: %v", modelName, err)
 			lastErr = fmt.Errorf("%s: %w", modelName, err)
 			continue
 		}
 		rawBytes, outMime, ok := extractOutputImage(resp)
 		if !ok {
+			log.Printf("[ai] image %s returned no image output", modelName)
 			lastErr = fmt.Errorf("%s returned no image output", modelName)
 			continue
 		}
