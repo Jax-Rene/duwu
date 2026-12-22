@@ -489,76 +489,48 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
               Row(
                 children: [
                   Expanded(
-                    child: SizedBox(
-                      height: 42,
-                      child: FilledButton.icon(
-                        style: FilledButton.styleFrom(
-                          backgroundColor: c.actionBg,
-                          foregroundColor: c.actionFg,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(13),
-                          ),
-                        ),
-                        onPressed: () => _captureAndRecognize(ImageSource.camera),
-                        icon: const Icon(Icons.photo_camera_outlined, size: 17),
-                        label: const Text('拍照识物手绘', style: TextStyle(fontSize: 13)),
-                      ),
+                    child: _quickActionTile(
+                      c,
+                      icon: Icons.photo_camera_outlined,
+                      label: '拍照识物手绘',
+                      primary: true,
+                      onTap: () => _captureAndRecognize(ImageSource.camera),
                     ),
                   ),
-                  const SizedBox(width: 10),
+                  const SizedBox(width: 8),
                   Expanded(
-                    child: SizedBox(
-                      height: 42,
-                      child: FilledButton.tonalIcon(
-                        style: FilledButton.styleFrom(
-                          backgroundColor: c.surfaceSubtle,
-                          foregroundColor: c.ink,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(13),
-                          ),
-                        ),
-                        onPressed: () => _captureAndRecognize(ImageSource.gallery),
-                        icon: const Icon(Icons.photo_library_outlined, size: 17),
-                        label: const Text('相册 / 截图识图', style: TextStyle(fontSize: 13)),
-                      ),
+                    child: _quickActionTile(
+                      c,
+                      icon: Icons.photo_library_outlined,
+                      label: '图片识别',
+                      onTap: () => _captureAndRecognize(ImageSource.gallery),
                     ),
                   ),
+                  if (!_isEditing) ...[
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: _quickActionTile(
+                        c,
+                        icon: Icons.link_rounded,
+                        label: '电商链接导入',
+                        onTap: () {
+                          final nav = Navigator.of(context);
+                          final hiddenFlag = _hidden;
+                          nav.pop();
+                          nav.push(
+                            CupertinoPageRoute(
+                              builder: (_) => OrderImportPage(
+                                vm: widget.vm,
+                                initialHidden: hiddenFlag,
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ],
                 ],
               ),
-              if (!_isEditing) ...[
-                const SizedBox(height: 8),
-                SizedBox(
-                  width: double.infinity,
-                  height: 38,
-                  child: TextButton.icon(
-                    style: TextButton.styleFrom(
-                      backgroundColor: c.surfaceSubtle.withValues(alpha: 0.65),
-                      foregroundColor: c.inkSecondary,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(11),
-                      ),
-                    ),
-                    onPressed: () {
-                      final nav = Navigator.of(context);
-                      final hiddenFlag = _hidden;
-                      nav.pop();
-                      nav.push(
-                        CupertinoPageRoute(
-                          builder: (_) => OrderImportPage(
-                            vm: widget.vm,
-                            initialHidden: hiddenFlag,
-                          ),
-                        ),
-                      );
-                    },
-                    icon: const Icon(Icons.shopping_bag_outlined, size: 15),
-                    label: const Text(
-                      '电商平台导入（自动读剪贴板 / 传图）→',
-                      style: TextStyle(fontSize: 12.5),
-                    ),
-                  ),
-                ),
-              ],
             ],
 
             if (_aiNotice != null) ...[
@@ -781,6 +753,47 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  Widget _quickActionTile(
+    DuwuColors c, {
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+    bool primary = false,
+  }) {
+    return Material(
+      color: primary ? c.actionBg : c.surfaceSubtle,
+      borderRadius: BorderRadius.circular(13),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(13),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 6),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                icon,
+                size: 19,
+                color: primary ? c.actionFg : c.ink,
+              ),
+              const SizedBox(height: 4),
+              Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                  color: primary ? c.actionFg : c.ink,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

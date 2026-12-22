@@ -913,7 +913,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 child: Column(
                   children: [
                     SpecRow(
-                      label: '电商平台导入（剪贴板链接 / 订单截图）',
+                      label: '电商链接导入（自动读取剪贴板）',
                       value: '去导入',
                       showDivider: false,
                       onTap: () {

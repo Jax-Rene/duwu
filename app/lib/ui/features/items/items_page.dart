@@ -360,14 +360,14 @@ class _ItemsPageState extends State<ItemsPage> {
         ),
         const Spacer(),
         IconButton(
-          icon: Icon(Icons.shopping_bag_outlined, size: 20, color: c.inkSecondary),
+          icon: Icon(Icons.link_rounded, size: 20, color: c.inkSecondary),
           visualDensity: VisualDensity.compact,
           onPressed: () => Navigator.of(context).push(
             CupertinoPageRoute(
               builder: (_) => OrderImportPage(vm: vm),
             ),
           ),
-          tooltip: '电商平台导入',
+          tooltip: '电商链接导入',
         ),
         IconButton(
           icon: Icon(Icons.search_rounded, size: 21, color: c.inkSecondary),

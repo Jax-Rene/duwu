@@ -1,9 +1,6 @@
-import 'dart:io';
-
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:image_picker/image_picker.dart';
 
 import '../../../data/services/api_client.dart';
 import '../../../domain/models/item.dart';
@@ -94,13 +91,11 @@ class OrderImportPage extends StatefulWidget {
   const OrderImportPage({
     super.key,
     required this.vm,
-    this.initialImageFile,
     this.initialShareText,
     this.initialHidden = false,
   });
 
   final AppViewModel vm;
-  final File? initialImageFile;
   final String? initialShareText;
   final bool initialHidden;
 
@@ -129,9 +124,7 @@ class _OrderImportPageState extends State<OrderImportPage> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (widget.initialImageFile != null) {
-        _parseImageFiles([widget.initialImageFile!]);
-      } else if (widget.initialShareText != null &&
+      if (widget.initialShareText != null &&
           widget.initialShareText!.trim().isNotEmpty) {
         final raw = widget.initialShareText!.trim();
         _linkCtrl.text = raw;
@@ -190,7 +183,7 @@ class _OrderImportPageState extends State<OrderImportPage> {
         if (manual) {
           setState(() {
             _detectedPlatform = null;
-            _notice = '剪贴板为空，请先在电商 App 复制分享链接，或直接上传截图导入';
+            _notice = '剪贴板为空，请先在京东 / 淘宝 / 得物 / 拼多多 / 抖音商城复制商品分享链接';
           });
         }
         return;
@@ -210,7 +203,7 @@ class _OrderImportPageState extends State<OrderImportPage> {
         setState(() {
           _linkCtrl.text = raw;
           _detectedPlatform = null;
-          _notice = '已填入剪贴板内容，未识别出常见电商平台，点「抓取渲染」可继续解析或改用上传图片';
+          _notice = '已填入剪贴板内容，未识别出常见电商平台，点「抓取渲染」可继续解析';
         });
       }
     } catch (_) {
@@ -224,14 +217,14 @@ class _OrderImportPageState extends State<OrderImportPage> {
   }) async {
     final cleaned = rawText.trim();
     if (cleaned.isEmpty) {
-      setState(() => _notice = '请先粘贴电商分享链接/口令，或直接上传商品/订单截图');
+      setState(() => _notice = '请先粘贴电商分享链接或口令');
       return;
     }
 
     if (!widget.vm.serverConfig.isConfigured) {
       setState(() {
         _needsKey = true;
-        _notice = '请先绑定个人服务器并配置 Gemini API Key，即可自动抓取电商链接与截图';
+        _notice = '请先绑定个人服务器并配置 Gemini API Key，即可自动抓取电商链接';
       });
       return;
     }
@@ -312,176 +305,9 @@ class _OrderImportPageState extends State<OrderImportPage> {
         _needsKey = needsKey;
         _notice = needsKey
             ? '尚未配置 Gemini API Key，请先在设置中填入'
-            : '链接抓取未成功，你可以直接上传商品页或订单截图：$msg';
+            : '链接抓取未成功，请确认链接完整或改用外部「图片识别」：$msg';
       });
     }
-  }
-
-  Future<void> _pickAndParseScreenshots() async {
-    if (!widget.vm.serverConfig.isConfigured) {
-      setState(() {
-        _needsKey = true;
-        _notice = '请先绑定个人服务器并配置 Gemini API Key，即可解析商品或订单截图';
-      });
-      return;
-    }
-
-    final picker = ImagePicker();
-    final picked = await picker.pickMultiImage(
-      maxWidth: 1600,
-      imageQuality: 88,
-    );
-    if (picked.isEmpty) return;
-    await _parseImageFiles(picked.map((x) => File(x.path)).toList());
-  }
-
-  Future<void> _takePhotoAndParse() async {
-    if (!widget.vm.serverConfig.isConfigured) {
-      setState(() {
-        _needsKey = true;
-        _notice = '请先绑定个人服务器并配置 Gemini API Key，即可拍照识别导入';
-      });
-      return;
-    }
-    final picker = ImagePicker();
-    final picked = await picker.pickImage(
-      source: ImageSource.camera,
-      maxWidth: 1600,
-      imageQuality: 88,
-    );
-    if (picked == null) return;
-    await _parseImageFiles([File(picked.path)]);
-  }
-
-  Future<void> _parseImageFiles(List<File> files) async {
-    if (files.isEmpty) return;
-    if (!widget.vm.serverConfig.isConfigured) {
-      setState(() {
-        _needsKey = true;
-        _notice = '请先绑定个人服务器并配置 Gemini API Key，即可解析商品或订单截图';
-      });
-      return;
-    }
-
-    setState(() {
-      _parsing = true;
-      _progressDone = 0;
-      _progressTotal = files.length;
-      _progressLabel = '正在解析第 1 / ${files.length} 张图片...';
-      _notice = null;
-      _needsKey = false;
-    });
-
-    final seenKeys = _rows.map((r) => _dedupKey(r.order)).toSet();
-    int newlyAdded = 0;
-    int skippedDup = 0;
-    int failedShots = 0;
-    String lastErr = '';
-
-    for (var i = 0; i < files.length; i++) {
-      if (!mounted) return;
-      setState(() {
-        _progressDone = i;
-        _progressLabel =
-            '正在解析第 ${i + 1} / ${files.length} 张图片（已提取 ${_rows.length} 件）...';
-      });
-
-      try {
-        final res = await widget.vm.parseOrderScreenshot(files[i]);
-        if (!mounted) return;
-
-        if (res.orders.isEmpty) {
-          // Smart fallback: treat single product photo / detail screenshot via recognizePhoto
-          final rec = await widget.vm.recognizePhoto(files[i]);
-          if (!mounted) return;
-          if (rec.name.trim().isNotEmpty) {
-            final fallbackOrder = ParsedOrderItem(
-              name: rec.name.trim(),
-              brand: rec.brand.isEmpty ? '自选' : rec.brand,
-              category: rec.category,
-              price: rec.estimatedPrice,
-              purchaseDate: rec.purchaseDate.isNotEmpty
-                  ? rec.purchaseDate
-                  : formatTodayIso(),
-              platform: rec.channel.isNotEmpty ? rec.channel : '其他',
-              orderStatus: 'completed',
-              isConsumable: false,
-              room: rec.room.isEmpty ? '书房' : rec.room,
-              container: rec.container.isEmpty ? '待整理' : rec.container,
-              note: rec.note,
-            );
-            final key = _dedupKey(fallbackOrder);
-            if (!seenKeys.contains(key)) {
-              seenKeys.add(key);
-              final inLib = _existsInLibrary(fallbackOrder);
-              _rows.add(
-                _DraftOrderRow(
-                  order: fallbackOrder,
-                  selected: !inLib,
-                  isDuplicateInLibrary: inLib,
-                  imageUrl: rec.stickerUrl.isNotEmpty
-                      ? rec.stickerUrl
-                      : rec.originalUrl,
-                  hidden: widget.initialHidden,
-                ),
-              );
-              newlyAdded++;
-            } else {
-              skippedDup++;
-            }
-          } else {
-            failedShots++;
-          }
-          continue;
-        }
-
-        for (final order in res.orders) {
-          final key = _dedupKey(order);
-          if (seenKeys.contains(key)) {
-            skippedDup++;
-            continue;
-          }
-          seenKeys.add(key);
-          final inLib = _existsInLibrary(order);
-          final defaultSelected =
-              !order.isCancelled && !order.isConsumable && !inLib;
-          _rows.add(
-            _DraftOrderRow(
-              order: order,
-              selected: defaultSelected,
-              isDuplicateInLibrary: inLib,
-              hidden: widget.initialHidden,
-            ),
-          );
-          newlyAdded++;
-        }
-      } catch (e) {
-        failedShots++;
-        lastErr = e.toString();
-        if (lastErr.contains('412') || lastErr.contains('GEMINI_API_KEY')) {
-          setState(() {
-            _needsKey = true;
-          });
-          break;
-        }
-      }
-    }
-
-    if (!mounted) return;
-    setState(() {
-      _parsing = false;
-      _progressDone = files.length;
-      if (_needsKey) {
-        _notice = '尚未配置 Gemini API Key，请先在设置中填入';
-      } else if (newlyAdded == 0 && failedShots > 0) {
-        _notice = '图片解析失败：$lastErr';
-      } else {
-        final parts = <String>['本次新增识别 $newlyAdded 件商品'];
-        if (skippedDup > 0) parts.add('自动合并 $skippedDup 条重复项');
-        if (failedShots > 0) parts.add('$failedShots 张图片未识别出商品');
-        _notice = '${parts.join('，')} · 已自动过滤退款与日用耗材';
-      }
-    });
   }
 
   void _selectAllValid() {
@@ -823,7 +649,7 @@ class _OrderImportPageState extends State<OrderImportPage> {
         backgroundColor: c.canvas,
         surfaceTintColor: Colors.transparent,
         title: Text(
-          '电商平台导入',
+          '电商链接导入',
           style: TextStyle(
             fontSize: 16.5,
             fontWeight: FontWeight.w600,
@@ -831,23 +657,15 @@ class _OrderImportPageState extends State<OrderImportPage> {
           ),
         ),
         actions: [
-          if (_rows.isNotEmpty && !busy) ...[
+          if (_rows.isNotEmpty && !busy)
             TextButton(
               onPressed: () =>
                   setState(() => _showLinkComposer = !_showLinkComposer),
               child: Text(
-                _showLinkComposer ? '收起链接' : '贴链接',
-                style: TextStyle(fontSize: 13, color: c.inkSecondary),
-              ),
-            ),
-            TextButton(
-              onPressed: _pickAndParseScreenshots,
-              child: Text(
-                '传图片',
+                _showLinkComposer ? '收起' : '再贴链接',
                 style: TextStyle(fontSize: 13.5, color: c.ink),
               ),
             ),
-          ],
         ],
       ),
       body: Column(
@@ -940,8 +758,6 @@ class _OrderImportPageState extends State<OrderImportPage> {
       physics: const BouncingScrollPhysics(),
       children: [
         _buildLinkCard(c, busy, compact: false),
-        const SizedBox(height: 14),
-        _buildImageUploadCard(c, busy),
       ],
     );
   }
@@ -978,7 +794,7 @@ class _OrderImportPageState extends State<OrderImportPage> {
                       ),
                     ),
                     Text(
-                      '打开自动识别电商分享页并渲染商品卡',
+                      '打开自动识别常见电商分享页并抓取渲染',
                       style: TextStyle(fontSize: 11.5, color: c.inkTertiary),
                     ),
                   ],
@@ -1015,7 +831,7 @@ class _OrderImportPageState extends State<OrderImportPage> {
           const SizedBox(height: 12),
           TextField(
             controller: _linkCtrl,
-            minLines: compact ? 2 : 2,
+            minLines: 2,
             maxLines: 4,
             style: TextStyle(fontSize: 13.5, color: c.ink),
             onChanged: (v) {
@@ -1082,114 +898,6 @@ class _OrderImportPageState extends State<OrderImportPage> {
           ),
         ],
       ),
-    );
-  }
-
-  Widget _buildImageUploadCard(DuwuColors c, bool busy) {
-    return HairlineCard(
-      radius: 20,
-      padding: const EdgeInsets.all(18),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                width: 34,
-                height: 34,
-                decoration: BoxDecoration(
-                  color: c.surfaceSubtle,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Icon(
-                  Icons.photo_library_outlined,
-                  size: 18,
-                  color: c.ink,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '没链接？上传图片直接识别',
-                      style: TextStyle(
-                        fontSize: 14.5,
-                        fontWeight: FontWeight.w600,
-                        color: c.ink,
-                      ),
-                    ),
-                    Text(
-                      '支持商品详情截图、订单列表长截图（可多选）或实物照片',
-                      style: TextStyle(fontSize: 11.5, color: c.inkTertiary),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          _tipLine(c, '• 订单列表长截图：一次拆出多笔实付价、购入日期与平台，自动过滤退款和耗材'),
-          const SizedBox(height: 6),
-          _tipLine(c, '• 单件商品截图 / 拍照：AI 自动提取名称、价格并生成统一模切贴图'),
-          const SizedBox(height: 16),
-          Row(
-            children: [
-              Expanded(
-                flex: 3,
-                child: SizedBox(
-                  height: 46,
-                  child: FilledButton.icon(
-                    style: FilledButton.styleFrom(
-                      backgroundColor: c.actionBg,
-                      foregroundColor: c.actionFg,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(13),
-                      ),
-                    ),
-                    onPressed: busy ? null : _pickAndParseScreenshots,
-                    icon: const Icon(Icons.photo_library_outlined, size: 17),
-                    label: const Text(
-                      '上传截图 / 相册',
-                      style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500),
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                flex: 2,
-                child: SizedBox(
-                  height: 46,
-                  child: FilledButton.tonalIcon(
-                    style: FilledButton.styleFrom(
-                      backgroundColor: c.surfaceSubtle,
-                      foregroundColor: c.ink,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(13),
-                      ),
-                    ),
-                    onPressed: busy ? null : _takePhotoAndParse,
-                    icon: const Icon(Icons.photo_camera_outlined, size: 17),
-                    label: const Text(
-                      '拍照',
-                      style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500),
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _tipLine(DuwuColors c, String text) {
-    return Text(
-      text,
-      style: TextStyle(fontSize: 12.5, height: 1.45, color: c.inkSecondary),
     );
   }
 
@@ -1288,20 +996,6 @@ class _OrderImportPageState extends State<OrderImportPage> {
                                     c.surfaceSubtle,
                                     c.inkSecondary,
                                   ),
-                                if (o.isCancelled)
-                                  _pill(
-                                    c,
-                                    '已退款/取消',
-                                    c.crimson.withValues(alpha: 0.12),
-                                    c.crimson,
-                                  ),
-                                if (o.isConsumable)
-                                  _pill(
-                                    c,
-                                    '耗材',
-                                    c.ochre.withValues(alpha: 0.14),
-                                    c.ochre,
-                                  ),
                                 if (row.isDuplicateInLibrary)
                                   _pill(
                                     c,
@@ -1320,9 +1014,6 @@ class _OrderImportPageState extends State<OrderImportPage> {
                                 fontSize: 14.5,
                                 fontWeight: FontWeight.w600,
                                 color: row.selected ? c.ink : c.inkTertiary,
-                                decoration: o.isCancelled
-                                    ? TextDecoration.lineThrough
-                                    : null,
                               ),
                             ),
                             const SizedBox(height: 4),

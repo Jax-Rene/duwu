@@ -70,7 +70,12 @@ class _HomeShellState extends State<HomeShell> {
     if (payload.type == 'image' && payload.path.isNotEmpty) {
       final file = File(payload.path);
       if (!file.existsSync()) return;
-      _showSharedImageActionSheet(file);
+      setState(() => _index = 0);
+      showAddItemSheet(
+        context,
+        widget.vm,
+        initialPhotoFile: file,
+      );
     }
   }
 
@@ -104,8 +109,8 @@ class _HomeShellState extends State<HomeShell> {
                 child: Column(
                   children: [
                     ListTile(
-                      leading: Icon(Icons.shopping_bag_outlined, color: c.ink),
-                      title: const Text('电商平台导入为已有物品'),
+                      leading: Icon(Icons.link_rounded, color: c.ink),
+                      title: const Text('电商链接导入为已有物品'),
                       subtitle: Text(
                         '直接抓取商品信息并渲染卡片入库',
                         style: TextStyle(fontSize: 12, color: c.inkTertiary),
@@ -137,78 +142,6 @@ class _HomeShellState extends State<HomeShell> {
                           context,
                           widget.vm,
                           initialLinkText: text,
-                        );
-                      },
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  void _showSharedImageActionSheet(File file) {
-    final c = context.g;
-    showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: c.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const SheetHandle(),
-              Text(
-                '收到分享图片，如何处理？',
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w600,
-                  color: c.ink,
-                ),
-              ),
-              const SizedBox(height: 12),
-              HairlineCard(
-                radius: 16,
-                child: Column(
-                  children: [
-                    ListTile(
-                      leading: Icon(Icons.auto_awesome_outlined, color: c.ink),
-                      title: const Text('AI 识物并绘制贴图入库'),
-                      subtitle: Text('适合单件实物照片或商品详情截图',
-                          style: TextStyle(fontSize: 12, color: c.inkTertiary)),
-                      onTap: () {
-                        Navigator.pop(ctx);
-                        setState(() => _index = 0);
-                        showAddItemSheet(
-                          context,
-                          widget.vm,
-                          initialPhotoFile: file,
-                        );
-                      },
-                    ),
-                    Divider(height: 1, color: c.hairline),
-                    ListTile(
-                      leading: Icon(Icons.shopping_bag_outlined, color: c.ink),
-                      title: const Text('电商平台导入（商品 / 订单截图）'),
-                      subtitle: Text('适合京东 / 淘宝 / 得物 / 拼多多 / 抖音商城截图',
-                          style: TextStyle(fontSize: 12, color: c.inkTertiary)),
-                      onTap: () {
-                        Navigator.pop(ctx);
-                        Navigator.of(context).push(
-                          CupertinoPageRoute(
-                            builder: (_) => OrderImportPage(
-                              vm: widget.vm,
-                              initialImageFile: file,
-                            ),
-                          ),
                         );
                       },
                     ),
