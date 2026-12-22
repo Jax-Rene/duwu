@@ -55,6 +55,11 @@ class WishItem {
 
   bool isReady([DateTime? reference]) => waitedDays(reference) >= coolDays;
 
+  int remainingCoolDays([DateTime? reference]) {
+    final left = coolDays - waitedDays(reference);
+    return left < 0 ? 0 : left;
+  }
+
   double get estimatedDailyCost => price / 365.0;
 
   WishItem copyWith({
@@ -116,12 +121,14 @@ class DuwuSnapshot {
   const DuwuSnapshot({
     required this.items,
     required this.wishes,
+    this.archivedWishes = const [],
     required this.savedAmount,
     required this.resistedCount,
   });
 
   final List<AssetItem> items;
   final List<WishItem> wishes;
+  final List<WishItem> archivedWishes;
   final double savedAmount;
   final int resistedCount;
 
@@ -135,6 +142,10 @@ class DuwuSnapshot {
           .whereType<Map<String, dynamic>>()
           .map(WishItem.fromJson)
           .toList(),
+      archivedWishes: (json['archivedWishes'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(WishItem.fromJson)
+          .toList(),
       savedAmount: (json['savedAmount'] as num?)?.toDouble() ?? 0,
       resistedCount: (json['resistedCount'] as num?)?.toInt() ?? 0,
     );
@@ -143,6 +154,7 @@ class DuwuSnapshot {
   Map<String, dynamic> toJson() => {
         'items': items.map((e) => e.toJson()).toList(),
         'wishes': wishes.map((e) => e.toJson()).toList(),
+        'archivedWishes': archivedWishes.map((e) => e.toJson()).toList(),
         'savedAmount': savedAmount,
         'resistedCount': resistedCount,
       };

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../../../domain/models/item.dart';
+import '../../../domain/models/wish.dart';
 import '../../core/formatters.dart';
 import '../../core/theme.dart';
 import '../../core/widgets.dart';
@@ -16,6 +17,9 @@ Future<void> showAddItemSheet(
   BuildContext context,
   AppViewModel vm, {
   AssetItem? initialItem,
+  WishItem? fulfillingWish,
+  File? initialPhotoFile,
+  bool initialHidden = false,
 }) {
   return showModalBottomSheet<void>(
     context: context,
@@ -24,15 +28,30 @@ Future<void> showAddItemSheet(
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
     ),
-    builder: (_) => _AddItemSheetBody(vm: vm, initialItem: initialItem),
+    builder: (_) => _AddItemSheetBody(
+      vm: vm,
+      initialItem: initialItem,
+      fulfillingWish: fulfillingWish,
+      initialPhotoFile: initialPhotoFile,
+      initialHidden: initialHidden,
+    ),
   );
 }
 
 class _AddItemSheetBody extends StatefulWidget {
-  const _AddItemSheetBody({required this.vm, this.initialItem});
+  const _AddItemSheetBody({
+    required this.vm,
+    this.initialItem,
+    this.fulfillingWish,
+    this.initialPhotoFile,
+    this.initialHidden = false,
+  });
 
   final AppViewModel vm;
   final AssetItem? initialItem;
+  final WishItem? fulfillingWish;
+  final File? initialPhotoFile;
+  final bool initialHidden;
 
   @override
   State<_AddItemSheetBody> createState() => _AddItemSheetBodyState();
@@ -46,6 +65,7 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
   final _containerCtrl = TextEditingController(text: '桌面');
   final _channelCtrl = TextEditingController();
   final _serialCtrl = TextEditingController();
+  final _maintDaysCtrl = TextEditingController();
   final _noteCtrl = TextEditingController();
 
   String _category = kItemCategories.first;
@@ -55,6 +75,7 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
   String _stickerUrl = '';
   String _originalUrl = '';
   bool _useSticker = true;
+  bool _hidden = false;
 
   bool _aiWorking = false;
   String _aiProgressLabel = '';
@@ -67,7 +88,12 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
   @override
   void initState() {
     super.initState();
+    final cats = widget.vm.itemCategories;
+    if (cats.isNotEmpty) _category = cats.first;
+
     final it = widget.initialItem;
+    final wish = widget.fulfillingWish;
+    _hidden = it?.hidden ?? widget.initialHidden;
     if (it != null) {
       if (it.price > 0) {
         _priceCtrl.text = it.price == it.price.roundToDouble()
@@ -80,8 +106,11 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
       _containerCtrl.text = it.container;
       _channelCtrl.text = it.channel;
       _serialCtrl.text = it.serialNumber;
+      if (it.maintenanceDays > 0) {
+        _maintDaysCtrl.text = it.maintenanceDays.toString();
+      }
       _noteCtrl.text = it.note;
-      if (kItemCategories.contains(it.category)) {
+      if (cats.contains(it.category)) {
         _category = it.category;
       }
       if (it.purchaseDate.isNotEmpty) {
@@ -90,6 +119,27 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
       _warrantyEnd = it.warrantyEnd;
       _selectedImage = it.imageUrl;
       _stickerUrl = it.imageUrl;
+    } else if (wish != null) {
+      if (wish.price > 0) {
+        _priceCtrl.text = wish.price == wish.price.roundToDouble()
+            ? wish.price.round().toString()
+            : wish.price.toStringAsFixed(2);
+      }
+      _nameCtrl.text = wish.name;
+      _brandCtrl.text = wish.brand == '心愿' ? '' : wish.brand;
+      _channelCtrl.text = '心愿单转入';
+      _noteCtrl.text = wish.reason;
+      if (cats.contains(wish.category)) {
+        _category = wish.category;
+      }
+      _selectedImage = wish.imageUrl;
+      _stickerUrl = wish.imageUrl;
+    }
+
+    if (widget.initialPhotoFile != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _recognizeFile(widget.initialPhotoFile!);
+      });
     }
   }
 
@@ -102,6 +152,7 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
     _containerCtrl.dispose();
     _channelCtrl.dispose();
     _serialCtrl.dispose();
+    _maintDaysCtrl.dispose();
     _noteCtrl.dispose();
     super.dispose();
   }
@@ -114,8 +165,10 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
       imageQuality: 88,
     );
     if (xfile == null) return;
+    await _recognizeFile(File(xfile.path));
+  }
 
-    final file = File(xfile.path);
+  Future<void> _recognizeFile(File file) async {
     setState(() {
       _selectedImage = 'file:${file.path}';
       _originalUrl = 'file:${file.path}';
@@ -139,6 +192,7 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
     try {
       final res = await widget.vm.recognizePhoto(file);
       if (!mounted) return;
+      final cats = widget.vm.itemCategories;
       setState(() {
         if (res.name.isNotEmpty && (!_isEditing || _nameCtrl.text.trim().isEmpty)) {
           _nameCtrl.text = res.name;
@@ -146,7 +200,7 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
         if (res.brand.isNotEmpty && (!_isEditing || _brandCtrl.text.trim().isEmpty)) {
           _brandCtrl.text = res.brand;
         }
-        if (kItemCategories.contains(res.category) && !_isEditing) {
+        if (cats.contains(res.category) && !_isEditing) {
           _category = res.category;
         }
         if (res.estimatedPrice > 0 && (!_isEditing || _priceCtrl.text.trim().isEmpty)) {
@@ -288,6 +342,7 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
               ));
 
     final existing = widget.initialItem;
+    final maintDays = int.tryParse(_maintDaysCtrl.text.trim()) ?? 0;
     final item = existing != null
         ? existing.copyWith(
             name: name,
@@ -300,8 +355,10 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
             warrantyEnd: warrantyEnd,
             channel: _channelCtrl.text.trim(),
             serialNumber: _serialCtrl.text.trim(),
+            maintenanceDays: maintDays < 0 ? 0 : maintDays,
             note: _noteCtrl.text.trim(),
             imageUrl: _selectedImage,
+            hidden: _hidden,
           )
         : AssetItem(
             id: 'it_${DateTime.now().millisecondsSinceEpoch}',
@@ -316,11 +373,17 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
             warrantyEnd: warrantyEnd,
             channel: _channelCtrl.text.trim(),
             serialNumber: _serialCtrl.text.trim(),
+            maintenanceDays: maintDays < 0 ? 0 : maintDays,
             note: _noteCtrl.text.trim(),
             imageUrl: _selectedImage,
+            hidden: _hidden,
           );
 
-    await widget.vm.saveItem(item);
+    if (widget.fulfillingWish != null) {
+      await widget.vm.fulfillWishWithItem(widget.fulfillingWish!.id, item);
+    } else {
+      await widget.vm.saveItem(item);
+    }
     if (mounted) Navigator.pop(context);
   }
 
@@ -346,7 +409,10 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
                   onPressed: () => Navigator.pop(context),
                   child: Text('取消', style: TextStyle(color: c.inkSecondary)),
                 ),
-                Text(_isEditing ? '编辑物品' : '新物品',
+                Text(
+                    _isEditing
+                        ? '编辑物品'
+                        : (widget.fulfillingWish != null ? '确认入手入库' : '新物品'),
                     style: const TextStyle(
                         fontSize: 15, fontWeight: FontWeight.w500)),
                 TextButton(
@@ -474,16 +540,20 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
                     ),
                     onPressed: () {
                       final nav = Navigator.of(context);
+                      final hiddenFlag = _hidden;
                       nav.pop();
                       nav.push(
                         CupertinoPageRoute(
-                          builder: (_) => OrderImportPage(vm: widget.vm),
+                          builder: (_) => OrderImportPage(
+                            vm: widget.vm,
+                            initialHidden: hiddenFlag,
+                          ),
                         ),
                       );
                     },
-                    icon: const Icon(Icons.receipt_long_outlined, size: 15),
+                    icon: const Icon(Icons.shopping_bag_outlined, size: 15),
                     label: const Text(
-                      '京东 / 转转 / 淘宝等订单截图批量导入 →',
+                      '电商平台导入（自动读剪贴板 / 传图）→',
                       style: TextStyle(fontSize: 12.5),
                     ),
                   ),
@@ -665,7 +735,48 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
                   ),
                   _inputRow(c, '渠道', _channelCtrl, hint: '京东 / 转转 / 线下（可选）'),
                   _inputRow(c, '序列号', _serialCtrl, hint: 'SN / 质保码（可选）'),
+                  _inputRow(
+                    c,
+                    '保养',
+                    _maintDaysCtrl,
+                    hint: '周期天数，如 90（换滤芯/除垢，可选）',
+                    keyboardType: TextInputType.number,
+                  ),
                   _inputRow(c, '随笔', _noteCtrl, hint: '物志描述（可选）'),
+                  Container(
+                    height: 46,
+                    padding: const EdgeInsets.only(left: 14, right: 6),
+                    decoration: BoxDecoration(
+                      border: Border(
+                          top: BorderSide(color: c.hairline, width: 0.6)),
+                    ),
+                    child: Row(
+                      children: [
+                        SizedBox(
+                          width: 52,
+                          child: Text('隐藏',
+                              style: TextStyle(
+                                  fontSize: 13.5, color: c.inkTertiary)),
+                        ),
+                        Expanded(
+                          child: Text(
+                            '不在主页、统计与分享中显示',
+                            textAlign: TextAlign.right,
+                            style:
+                                TextStyle(fontSize: 12.5, color: c.inkTertiary),
+                          ),
+                        ),
+                        Transform.scale(
+                          scale: 0.82,
+                          child: Switch.adaptive(
+                            value: _hidden,
+                            activeTrackColor: c.actionBg,
+                            onChanged: (v) => setState(() => _hidden = v),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -697,6 +808,7 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
     required String hint,
     bool divider = true,
     Widget? trailing,
+    TextInputType? keyboardType,
   }) {
     return Container(
       height: 46,
@@ -715,6 +827,7 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
           Expanded(
             child: TextField(
               controller: ctrl,
+              keyboardType: keyboardType,
               textAlign: TextAlign.right,
               style: TextStyle(fontSize: 14, color: c.ink),
               decoration: InputDecoration(
@@ -735,6 +848,8 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
   }
 
   Widget _dropdownRow(DuwuColors c) {
+    final cats = widget.vm.itemCategories;
+    final current = cats.contains(_category) ? _category : cats.first;
     return Container(
       height: 46,
       padding: const EdgeInsets.symmetric(horizontal: 14),
@@ -751,12 +866,12 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
           Expanded(
             child: DropdownButtonHideUnderline(
               child: DropdownButton<String>(
-                value: _category,
+                value: current,
                 isExpanded: true,
                 alignment: Alignment.centerRight,
                 dropdownColor: c.surface,
                 style: TextStyle(fontSize: 14, color: c.ink),
-                items: kItemCategories
+                items: cats
                     .map((cat) => DropdownMenuItem(
                           value: cat,
                           alignment: Alignment.centerRight,

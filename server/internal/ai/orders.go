@@ -49,18 +49,18 @@ func (s *Service) ParseOrderScreenshot(ctx context.Context, imgBytes []byte, mim
 	}
 	today := time.Now().In(loc).Format("2006-01-02")
 
-	prompt := fmt.Sprintf(`你是一个个人物品资产管理应用「渡物」的电商订单截图解析助手。今天是 %s。
-请仔细阅读这张订单截图（可能是京东、转转、淘宝、天猫、闲鱼、拼多多、Apple Store 或其他平台的订单列表、长截图或订单详情页），提取画面中**所有清晰可见的独立商品订单**，返回严格 JSON 对象：
+	prompt := fmt.Sprintf(`你是一个个人物品资产管理应用「渡物」的电商平台图片解析助手。今天是 %s。
+请仔细阅读这张图片（可能是京东、淘宝、天猫、得物、拼多多、抖音商城、转转、闲鱼、Apple Store 或其他平台的订单列表、长截图、订单详情页，或单件商品详情页截图），提取画面中**所有清晰可见的独立商品/订单**，返回严格 JSON 对象：
 {
-  "platform": "截图主平台（京东/转转/淘宝/闲鱼/拼多多/Apple/其他）",
+  "platform": "截图主平台（京东/淘宝/得物/拼多多/抖音商城/转转/闲鱼/Apple/其他）",
   "orders": [
     {
       "name": "清洗后的简洁商品名称（去除【百亿补贴】【自营】【官方正品】【现货速发】等营销词，保留品牌+核心型号/规格，不超过 22 字）",
       "brand": "品牌名（看不出或二手无标写 自选）",
       "category": "必须从 [数码, 摄影, 家居, 穿戴, 生活, 出行] 中选最贴切的一个",
       "price": 1299.0,
-      "purchaseDate": "YYYY-MM-DD（从截图下单时间/付款时间提取；若只显示月-日如 11-18 请结合今天 %s 推断年份；若完全未显示日期则留空字符串 \"\"）",
-      "platform": "订单所属平台（京东/转转/淘宝/闲鱼/拼多多/Apple/其他）",
+      "purchaseDate": "YYYY-MM-DD（从截图下单时间/付款时间提取；若只显示月-日如 11-18 请结合今天 %s 推断年份；若截图是商品详情页或完全未显示日期则留空字符串 \"\"）",
+      "platform": "所属平台（京东/淘宝/得物/拼多多/抖音商城/转转/闲鱼/Apple/其他）",
       "orderStatus": "已完成/待收货/待评价/交易成功/已签收 填 \"completed\"；已取消/已退款/交易关闭/售后退货 填 \"cancelled\"",
       "isConsumable": false,
       "room": "推荐存放房间（书房/客厅/卧室/玄关/随身/储物间）",
@@ -277,10 +277,10 @@ func normalizePlatform(p string) string {
 		return "拼多多"
 	case strings.Contains(s, "apple"), strings.Contains(s, "苹果"):
 		return "Apple"
-	case strings.Contains(s, "得物"), strings.Contains(s, "poizon"):
+	case strings.Contains(s, "得物"), strings.Contains(s, "poizon"), strings.Contains(s, "dewu"):
 		return "得物"
-	case strings.Contains(s, "抖音"), strings.Contains(s, "douyin"):
-		return "抖音"
+	case strings.Contains(s, "抖音"), strings.Contains(s, "douyin"), strings.Contains(s, "抖店"), strings.Contains(s, "jinritemai"):
+		return "抖音商城"
 	case strings.Contains(s, "小红书"):
 		return "小红书"
 	case strings.Contains(s, "亚马逊"), strings.Contains(s, "amazon"):

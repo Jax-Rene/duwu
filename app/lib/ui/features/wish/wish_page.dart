@@ -7,6 +7,7 @@ import '../../core/formatters.dart';
 import '../../core/theme.dart';
 import '../../core/widgets.dart';
 import '../app_view_model.dart';
+import '../items/add_item_sheet.dart';
 import '../settings/settings_page.dart';
 
 final _reUrl = RegExp(r'https?://[^\s\u4e00-\u9fff「」【】<>"]+');
@@ -54,10 +55,19 @@ String? _detectEcommercePlatform(String raw) {
   return null;
 }
 
-class WishPage extends StatelessWidget {
+class WishPage extends StatefulWidget {
   const WishPage({super.key, required this.vm});
 
   final AppViewModel vm;
+
+  @override
+  State<WishPage> createState() => _WishPageState();
+}
+
+class _WishPageState extends State<WishPage> {
+  bool _showArchive = false;
+
+  AppViewModel get vm => widget.vm;
 
   @override
   Widget build(BuildContext context) {
@@ -66,6 +76,7 @@ class WishPage extends StatelessWidget {
       listenable: vm,
       builder: (context, _) {
         final list = vm.wishes;
+        final archived = vm.archivedWishes;
         return CustomScrollView(
           physics: const BouncingScrollPhysics(),
           slivers: [
@@ -106,7 +117,7 @@ class WishPage extends StatelessWidget {
                 ),
               ),
             ),
-            if (list.isEmpty)
+            if (list.isEmpty && archived.isEmpty)
               SliverFillRemaining(
                 hasScrollBody: false,
                 child: Center(
@@ -114,18 +125,156 @@ class WishPage extends StatelessWidget {
                       style: TextStyle(fontSize: 13.5, color: c.inkTertiary)),
                 ),
               )
-            else
-              SliverPadding(
-                padding: const EdgeInsets.fromLTRB(20, 4, 20, 108),
-                sliver: SliverList.separated(
-                  itemCount: list.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 12),
-                  itemBuilder: (context, idx) => _wishCard(context, list[idx]),
+            else ...[
+              if (list.isEmpty)
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 24, 20, 16),
+                    child: Center(
+                      child: Text('当前没有等待冷静的心愿',
+                          style: TextStyle(fontSize: 13.5, color: c.inkTertiary)),
+                    ),
+                  ),
+                )
+              else
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(20, 4, 20, 16),
+                  sliver: SliverList.separated(
+                    itemCount: list.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 12),
+                    itemBuilder: (context, idx) => _wishCard(context, list[idx]),
+                  ),
                 ),
-              ),
+              if (archived.isNotEmpty)
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 8, 20, 108),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        InkWell(
+                          borderRadius: BorderRadius.circular(10),
+                          onTap: () => setState(() => _showArchive = !_showArchive),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 8),
+                            child: Row(
+                              children: [
+                                Text(
+                                  '历史心愿归档（${archived.length}）',
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w500,
+                                    color: c.inkTertiary,
+                                  ),
+                                ),
+                                const Spacer(),
+                                Icon(
+                                  _showArchive
+                                      ? Icons.keyboard_arrow_up_rounded
+                                      : Icons.keyboard_arrow_down_rounded,
+                                  size: 18,
+                                  color: c.inkTertiary,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        if (_showArchive) ...[
+                          const SizedBox(height: 6),
+                          HairlineCard(
+                            radius: 18,
+                            child: Column(
+                              children: [
+                                for (var i = 0; i < archived.length; i++)
+                                  _archivedWishTile(context, archived[i], i > 0),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                )
+              else
+                const SliverToBoxAdapter(child: SizedBox(height: 92)),
+            ],
           ],
         );
       },
+    );
+  }
+
+  Widget _archivedWishTile(BuildContext context, WishItem w, bool divider) {
+    final c = context.g;
+    final abandoned = w.status == WishStatus.abandoned;
+    return Container(
+      decoration: divider
+          ? BoxDecoration(border: Border(top: BorderSide(color: c.hairline, width: 0.6)))
+          : null,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        w.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w500,
+                          color: c.inkSecondary,
+                          decoration: abandoned ? TextDecoration.lineThrough : null,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                      decoration: BoxDecoration(
+                        color: c.surfaceSubtle,
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        abandoned ? '已拔草省下' : '已入手',
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          color: abandoned ? c.sage : c.inkTertiary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '${w.createdDate} · ${w.category}',
+                  style: TextStyle(fontSize: 11.5, color: c.inkTertiary),
+                ),
+              ],
+            ),
+          ),
+          Text(
+            formatMoney(w.price, privacy: vm.privacyMode),
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w500,
+              color: abandoned ? c.sage : c.inkSecondary,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+          IconButton(
+            icon: Icon(Icons.close_rounded, size: 16, color: c.inkTertiary),
+            visualDensity: VisualDensity.compact,
+            tooltip: '删除归档记录',
+            onPressed: () => vm.deleteWish(w.id),
+          ),
+        ],
+      ),
     );
   }
 
@@ -263,7 +412,7 @@ class WishPage extends StatelessWidget {
               ),
               const SizedBox(width: 6),
               TextButton(
-                onPressed: () => vm.fulfillWish(w.id),
+                onPressed: () => showAddItemSheet(context, vm, fulfillingWish: w),
                 child: Text('已购入 →',
                     style: TextStyle(
                         fontSize: 13, fontWeight: FontWeight.w600, color: c.ink)),
@@ -280,6 +429,7 @@ Future<void> showAddWishSheet(
   BuildContext context,
   AppViewModel vm, {
   WishItem? initialWish,
+  String? initialLinkText,
 }) {
   return showModalBottomSheet<void>(
     context: context,
@@ -288,15 +438,24 @@ Future<void> showAddWishSheet(
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
     ),
-    builder: (_) => _AddWishSheetBody(vm: vm, initialWish: initialWish),
+    builder: (_) => _AddWishSheetBody(
+      vm: vm,
+      initialWish: initialWish,
+      initialLinkText: initialLinkText,
+    ),
   );
 }
 
 class _AddWishSheetBody extends StatefulWidget {
-  const _AddWishSheetBody({required this.vm, this.initialWish});
+  const _AddWishSheetBody({
+    required this.vm,
+    this.initialWish,
+    this.initialLinkText,
+  });
 
   final AppViewModel vm;
   final WishItem? initialWish;
+  final String? initialLinkText;
 
   @override
   State<_AddWishSheetBody> createState() => _AddWishSheetBodyState();
@@ -336,12 +495,18 @@ class _AddWishSheetBodyState extends State<_AddWishSheetBody> {
             : w.price.toStringAsFixed(2);
       }
       _brand = w.brand.isEmpty ? '心愿' : w.brand;
-      if (kItemCategories.contains(w.category)) _category = w.category;
+      if (widget.vm.itemCategories.contains(w.category)) _category = w.category;
       _coolDays = w.coolDays;
       _imageUrl = w.imageUrl;
       final url = _extractUrlFromReason(w.reason);
       if (url != null) _sourceUrl = url;
       _reasonCtrl.text = _displayReasonWithoutUrl(w.reason);
+    } else if (widget.initialLinkText != null &&
+        widget.initialLinkText!.trim().isNotEmpty) {
+      _linkCtrl.text = widget.initialLinkText!.trim();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _pasteAndParse(widget.initialLinkText!.trim());
+      });
     } else {
       _checkClipboard();
     }
@@ -766,7 +931,7 @@ class _AddWishSheetBodyState extends State<_AddWishSheetBody> {
           Wrap(
             spacing: 6,
             runSpacing: 6,
-            children: kItemCategories.map((cat) {
+            children: widget.vm.itemCategories.map((cat) {
               final active = cat == _category;
               return ChoiceChip(
                 label: Text(cat),

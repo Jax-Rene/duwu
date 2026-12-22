@@ -29,6 +29,22 @@ class ItemExtra {
   final double amount;
   final String date; // YYYY-MM-DD
 
+  ItemExtra copyWith({
+    String? id,
+    String? itemId,
+    String? name,
+    double? amount,
+    String? date,
+  }) {
+    return ItemExtra(
+      id: id ?? this.id,
+      itemId: itemId ?? this.itemId,
+      name: name ?? this.name,
+      amount: amount ?? this.amount,
+      date: date ?? this.date,
+    );
+  }
+
   factory ItemExtra.fromJson(Map<String, dynamic> json) {
     return ItemExtra(
       id: json['id'] as String? ?? '',
@@ -65,9 +81,13 @@ class AssetItem {
     this.channel = '',
     this.note = '',
     this.imageUrl = '',
+    this.receiptUrls = const [],
+    this.maintenanceDays = 0,
+    this.lastMaintainedDate = '',
     this.recovered = 0,
     this.retiredDate = '',
     this.retiredReason = '',
+    this.hidden = false,
     this.extras = const [],
   });
 
@@ -85,9 +105,13 @@ class AssetItem {
   final String channel;
   final String note;
   final String imageUrl; // asset:..., /uploads/..., or absolute URL / local path
+  final List<String> receiptUrls; // invoice / warranty card / SN photos
+  final int maintenanceDays; // optional periodic maintenance/consumable cycle
+  final String lastMaintainedDate; // YYYY-MM-DD
   final double recovered;
   final String retiredDate;
   final String retiredReason;
+  final bool hidden;
   final List<ItemExtra> extras;
 
   double get extrasTotal => extras.fold(0.0, (sum, e) => sum + e.amount);
@@ -120,11 +144,32 @@ class AssetItem {
         .inDays;
   }
 
+  /// Returns days remaining until next scheduled maintenance/consumable swap,
+  /// or `null` if maintenance cycle is disabled (`maintenanceDays <= 0`).
+  int? maintenanceDaysLeft([DateTime? reference]) {
+    if (maintenanceDays <= 0 || status == ItemStatus.retired) return null;
+    final baseStr = lastMaintainedDate.isNotEmpty ? lastMaintainedDate : purchaseDate;
+    final base = DateTime.tryParse(baseStr);
+    if (base == null) return null;
+    final nextDue = DateTime(base.year, base.month, base.day)
+        .add(Duration(days: maintenanceDays));
+    final now = reference ?? DateTime.now();
+    return nextDue
+        .difference(DateTime(now.year, now.month, now.day))
+        .inDays;
+  }
+
+  bool isMaintenanceDue([DateTime? reference]) {
+    final left = maintenanceDaysLeft(reference);
+    return left != null && left <= 7;
+  }
+
   bool needsAttention([DateTime? reference]) {
     if (status == ItemStatus.retired) return false;
     if (status == ItemStatus.idle) return true;
     final left = warrantyDaysLeft(reference);
-    return left != null && left > 0 && left <= 45;
+    if (left != null && left > 0 && left <= 45) return true;
+    return isMaintenanceDue(reference);
   }
 
   AssetItem copyWith({
@@ -142,9 +187,13 @@ class AssetItem {
     String? channel,
     String? note,
     String? imageUrl,
+    List<String>? receiptUrls,
+    int? maintenanceDays,
+    String? lastMaintainedDate,
     double? recovered,
     String? retiredDate,
     String? retiredReason,
+    bool? hidden,
     List<ItemExtra>? extras,
   }) {
     return AssetItem(
@@ -162,15 +211,20 @@ class AssetItem {
       channel: channel ?? this.channel,
       note: note ?? this.note,
       imageUrl: imageUrl ?? this.imageUrl,
+      receiptUrls: receiptUrls ?? this.receiptUrls,
+      maintenanceDays: maintenanceDays ?? this.maintenanceDays,
+      lastMaintainedDate: lastMaintainedDate ?? this.lastMaintainedDate,
       recovered: recovered ?? this.recovered,
       retiredDate: retiredDate ?? this.retiredDate,
       retiredReason: retiredReason ?? this.retiredReason,
+      hidden: hidden ?? this.hidden,
       extras: extras ?? this.extras,
     );
   }
 
   factory AssetItem.fromJson(Map<String, dynamic> json) {
     final rawExtras = json['extras'] as List<dynamic>? ?? const [];
+    final rawReceipts = json['receiptUrls'] as List<dynamic>? ?? const [];
     return AssetItem(
       id: json['id'] as String? ?? '',
       name: json['name'] as String? ?? '',
@@ -186,9 +240,17 @@ class AssetItem {
       channel: json['channel'] as String? ?? '',
       note: json['note'] as String? ?? '',
       imageUrl: json['imageUrl'] as String? ?? '',
+      receiptUrls: rawReceipts
+          .whereType<String>()
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toList(),
+      maintenanceDays: (json['maintenanceDays'] as num?)?.toInt() ?? 0,
+      lastMaintainedDate: json['lastMaintainedDate'] as String? ?? '',
       recovered: (json['recovered'] as num?)?.toDouble() ?? 0,
       retiredDate: json['retiredDate'] as String? ?? '',
       retiredReason: json['retiredReason'] as String? ?? '',
+      hidden: json['hidden'] as bool? ?? false,
       extras: rawExtras
           .whereType<Map<String, dynamic>>()
           .map(ItemExtra.fromJson)
@@ -211,9 +273,13 @@ class AssetItem {
         'channel': channel,
         'note': note,
         'imageUrl': imageUrl,
+        'receiptUrls': receiptUrls,
+        'maintenanceDays': maintenanceDays,
+        'lastMaintainedDate': lastMaintainedDate,
         'recovered': recovered,
         'retiredDate': retiredDate,
         'retiredReason': retiredReason,
+        'hidden': hidden,
         'extras': extras.map((e) => e.toJson()).toList(),
       };
 }

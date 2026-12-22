@@ -12,7 +12,7 @@ import '../../core/theme.dart';
 import '../../core/widgets.dart';
 import '../app_view_model.dart';
 
-enum SharePosterStyle { paperGrid, obsidianArchive, stickerWall }
+enum SharePosterStyle { paperGrid, obsidianArchive, stickerWall, annualReport }
 
 enum SharePosterSort { longestDays, priceDesc, newest }
 
@@ -21,10 +21,12 @@ class SharePosterPage extends StatefulWidget {
     super.key,
     required this.vm,
     this.initialRoom,
+    this.initialStyle,
   });
 
   final AppViewModel vm;
   final String? initialRoom;
+  final SharePosterStyle? initialStyle;
 
   @override
   State<SharePosterPage> createState() => _SharePosterPageState();
@@ -34,7 +36,7 @@ class _SharePosterPageState extends State<SharePosterPage> {
   final _posterKey = GlobalKey();
   final _shareService = NativeShareService();
 
-  SharePosterStyle _style = SharePosterStyle.paperGrid;
+  late SharePosterStyle _style;
   SharePosterSort _sort = SharePosterSort.longestDays;
 
   /// Scope key format: `all`, `room:<name>`, or `cat:<name>`
@@ -42,14 +44,30 @@ class _SharePosterPageState extends State<SharePosterPage> {
   late bool _hidePrice;
   bool _showHeroCard = true;
   bool _exporting = false;
+  late int _reportYear;
 
   @override
   void initState() {
     super.initState();
+    _style = widget.initialStyle ?? SharePosterStyle.paperGrid;
     _scopeKey = (widget.initialRoom != null && widget.initialRoom!.isNotEmpty)
         ? 'room:${widget.initialRoom}'
         : 'all';
     _hidePrice = widget.vm.privacyMode;
+    final years = _availableYears;
+    _reportYear = years.isNotEmpty ? years.first : DateTime.now().year;
+  }
+
+  List<int> get _availableYears {
+    final set = <int>{DateTime.now().year};
+    for (final it in widget.vm.allItems) {
+      if (it.purchaseDate.length >= 4) {
+        final y = int.tryParse(it.purchaseDate.substring(0, 4));
+        if (y != null && y >= 2000) set.add(y);
+      }
+    }
+    final list = set.toList()..sort((a, b) => b.compareTo(a));
+    return list;
   }
 
   List<String> get _rooms {
@@ -105,7 +123,7 @@ class _SharePosterPageState extends State<SharePosterPage> {
     await WidgetsBinding.instance.endOfFrame;
     if (!mounted) return null;
     final ctx = _posterKey.currentContext;
-    if (ctx == null) return null;
+    if (ctx == null || !ctx.mounted) return null;
     final boundary = ctx.findRenderObject() as RenderRepaintBoundary?;
     if (boundary == null) return null;
 
@@ -126,7 +144,10 @@ class _SharePosterPageState extends State<SharePosterPage> {
   }
 
   Future<void> _saveToGallery() async {
-    if (_exporting || _filteredItems.isEmpty) return;
+    final hasContent = _style == SharePosterStyle.annualReport
+        ? widget.vm.allItems.isNotEmpty
+        : _filteredItems.isNotEmpty;
+    if (_exporting || !hasContent) return;
     setState(() => _exporting = true);
     try {
       final bytes = await _capturePosterPng();
@@ -153,7 +174,10 @@ class _SharePosterPageState extends State<SharePosterPage> {
   }
 
   Future<void> _shareSystem() async {
-    if (_exporting || _filteredItems.isEmpty) return;
+    final hasContent = _style == SharePosterStyle.annualReport
+        ? widget.vm.allItems.isNotEmpty
+        : _filteredItems.isNotEmpty;
+    if (_exporting || !hasContent) return;
     setState(() => _exporting = true);
     try {
       final bytes = await _capturePosterPng();
@@ -179,6 +203,9 @@ class _SharePosterPageState extends State<SharePosterPage> {
   Widget build(BuildContext context) {
     final c = context.g;
     final items = _filteredItems;
+    final isEmpty = _style == SharePosterStyle.annualReport
+        ? widget.vm.allItems.isEmpty
+        : items.isEmpty;
 
     return Scaffold(
       backgroundColor: c.canvas,
@@ -199,7 +226,7 @@ class _SharePosterPageState extends State<SharePosterPage> {
         children: [
           _buildControlPanel(c),
           Expanded(
-            child: items.isEmpty
+            child: isEmpty
                 ? Center(
                     child: Text(
                       '当前筛选下暂无物品可生成长图',
@@ -237,7 +264,7 @@ class _SharePosterPageState extends State<SharePosterPage> {
                     ),
                   ),
           ),
-          _buildBottomActions(c, items.isEmpty),
+          _buildBottomActions(c, isEmpty),
         ],
       ),
     );
@@ -264,23 +291,58 @@ class _SharePosterPageState extends State<SharePosterPage> {
               children: [
                 _styleTab(c, SharePosterStyle.paperGrid, '暖白画册'),
                 _styleTab(c, SharePosterStyle.obsidianArchive, '墨黑档案'),
-                _styleTab(c, SharePosterStyle.stickerWall, '手账贴纸墙'),
+                _styleTab(c, SharePosterStyle.stickerWall, '贴纸墙'),
+                _styleTab(c, SharePosterStyle.annualReport, '年度报告'),
               ],
             ),
           ),
           const SizedBox(height: 10),
 
-          // 2. Scope filter chips (All / Rooms / Categories)
+          // 2. Scope or Year filter chips
           SizedBox(
             height: 30,
-            child: ListView(
-              scrollDirection: Axis.horizontal,
-              children: [
-                _scopeChip(c, 'all', '全部在用'),
-                for (final r in _rooms) _scopeChip(c, 'room:$r', r),
-                for (final cat in _categories) _scopeChip(c, 'cat:$cat', '#$cat'),
-              ],
-            ),
+            child: _style == SharePosterStyle.annualReport
+                ? ListView(
+                    scrollDirection: Axis.horizontal,
+                    children: [
+                      for (final y in _availableYears)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: GestureDetector(
+                            onTap: () => setState(() => _reportYear = y),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                              decoration: BoxDecoration(
+                                color: _reportYear == y ? c.actionBg : c.surfaceSubtle,
+                                borderRadius: BorderRadius.circular(15),
+                              ),
+                              alignment: Alignment.center,
+                              child: Text(
+                                '$y 年',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: _reportYear == y
+                                      ? FontWeight.w500
+                                      : FontWeight.w400,
+                                  color: _reportYear == y
+                                      ? c.actionFg
+                                      : c.inkSecondary,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  )
+                : ListView(
+                    scrollDirection: Axis.horizontal,
+                    children: [
+                      _scopeChip(c, 'all', '全部在用'),
+                      for (final r in _rooms) _scopeChip(c, 'room:$r', r),
+                      for (final cat in _categories)
+                        _scopeChip(c, 'cat:$cat', '#$cat'),
+                    ],
+                  ),
           ),
           const SizedBox(height: 10),
 
@@ -524,6 +586,8 @@ class _SharePosterPageState extends State<SharePosterPage> {
         return _buildStyleBObsidianArchive(items);
       case SharePosterStyle.stickerWall:
         return _buildStyleCStickerWall(items);
+      case SharePosterStyle.annualReport:
+        return _buildStyleDAnnualReport();
     }
   }
 
@@ -1391,6 +1455,388 @@ class _SharePosterPageState extends State<SharePosterPage> {
           ),
         ),
       ],
+    );
+  }
+
+  // ===========================================================================
+  // STYLE D · 年度渡物总结长图
+  // ===========================================================================
+  Widget _buildStyleDAnnualReport() {
+    const bg = Color(0xFFF5F2EB);
+    const card = Color(0xFFFFFFFD);
+    const ink = Color(0xFF1B1A17);
+    const ink2 = Color(0xFF5A554E);
+    const ink3 = Color(0xFF8C867C);
+    const line = Color(0xFFE5E0D5);
+    const sage = Color(0xFF3D6B59);
+
+    final prefix = '$_reportYear-';
+    final yearBought = widget.vm.allItems
+        .where((i) => i.purchaseDate.startsWith(prefix))
+        .toList()
+      ..sort((a, b) => b.totalInvested.compareTo(a.totalInvested));
+    final yearRetired = widget.vm.allItems
+        .where((i) =>
+            i.status == ItemStatus.retired && i.retiredDate.startsWith(prefix))
+        .toList();
+
+    final boughtSpend = yearBought.fold(0.0, (s, i) => s + i.totalInvested);
+    final retiredRecover = yearRetired.fold(0.0, (s, i) => s + i.recovered);
+
+    final activeSortedDays = List<AssetItem>.from(widget.vm.inUseItems)
+      ..sort((a, b) => b.heldDays().compareTo(a.heldDays()));
+    final activeSortedDaily = List<AssetItem>.from(widget.vm.inUseItems)
+      ..sort((a, b) => a.dailyCost().compareTo(b.dailyCost()));
+
+    final longest = activeSortedDays.isNotEmpty ? activeSortedDays.first : null;
+    final cheapest =
+        activeSortedDaily.isNotEmpty ? activeSortedDaily.first : null;
+
+    final catMap = <String, double>{};
+    for (final it in (yearBought.isNotEmpty ? yearBought : widget.vm.inUseItems)) {
+      catMap[it.category] = (catMap[it.category] ?? 0) + it.totalInvested;
+    }
+    final cats = catMap.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    final catTotal = cats.fold(0.0, (s, e) => s + e.value);
+
+    final showcase = yearBought.take(6).toList();
+
+    return Container(
+      width: 380,
+      color: bg,
+      padding: const EdgeInsets.fromLTRB(22, 26, 22, 24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                'DUWU ANNUAL REPORT',
+                style: TextStyle(
+                  fontSize: 10,
+                  letterSpacing: 1.6,
+                  fontWeight: FontWeight.w600,
+                  color: ink3,
+                ),
+              ),
+              Text(
+                '$_reportYear 年度物志',
+                style: TextStyle(fontSize: 11, color: ink2),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text(
+            '$_reportYear · 渡物年鉴',
+            style: const TextStyle(
+              fontSize: 25,
+              fontWeight: FontWeight.w700,
+              letterSpacing: -0.6,
+              color: ink,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            '少买一件无用之物，善待身边长伴好物',
+            style: TextStyle(fontSize: 12, color: ink3),
+          ),
+          const SizedBox(height: 18),
+
+          // Annual KPI Grid
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: card,
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: line, width: 0.8),
+            ),
+            child: Column(
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: _annualKpi(
+                        '本年新入',
+                        '${yearBought.length} 件',
+                        _hidePrice ? '¥ ••••' : formatMoney(boughtSpend),
+                        ink,
+                        ink3,
+                      ),
+                    ),
+                    Container(width: 0.7, height: 42, color: line),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: _annualKpi(
+                        '退役回血',
+                        '${yearRetired.length} 件',
+                        _hidePrice ? '¥ ••••' : formatMoney(retiredRecover),
+                        sage,
+                        ink3,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Container(height: 0.7, color: line),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: _annualKpi(
+                        '当前在役日均',
+                        '${widget.vm.inUseItems.length} 件在役',
+                        _hidePrice
+                            ? '¥ ••••/天'
+                            : '${formatMoney(widget.vm.totalDailyCost, decimals: 1)}/天',
+                        ink,
+                        ink3,
+                      ),
+                    ),
+                    Container(width: 0.7, height: 42, color: line),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: _annualKpi(
+                        '心愿单省下',
+                        '放弃 ${widget.vm.resistedCount} 件',
+                        _hidePrice ? '¥ ••••' : formatMoney(widget.vm.savedAmount),
+                        sage,
+                        ink3,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+
+          if (longest != null || cheapest != null) ...[
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                if (longest != null)
+                  Expanded(
+                    child: _annualHighlightCard(
+                      label: '最长情老伙计',
+                      item: longest,
+                      metric: '已陪伴 ${longest.heldDays()} 天',
+                      card: card,
+                      line: line,
+                      ink: ink,
+                      ink3: ink3,
+                    ),
+                  ),
+                if (longest != null && cheapest != null) const SizedBox(width: 10),
+                if (cheapest != null)
+                  Expanded(
+                    child: _annualHighlightCard(
+                      label: '最具性价比',
+                      item: cheapest,
+                      metric: _hidePrice
+                          ? '低成本长伴'
+                          : '${formatMoney(cheapest.dailyCost(), decimals: 2)}/天',
+                      card: card,
+                      line: line,
+                      ink: ink,
+                      ink3: ink3,
+                    ),
+                  ),
+              ],
+            ),
+          ],
+
+          if (cats.isNotEmpty && catTotal > 0) ...[
+            const SizedBox(height: 14),
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: card,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: line, width: 0.8),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    yearBought.isNotEmpty ? '$_reportYear 购入品类分布' : '在役品类分布',
+                    style: const TextStyle(
+                        fontSize: 12, fontWeight: FontWeight.w600, color: ink),
+                  ),
+                  const SizedBox(height: 10),
+                  for (final e in cats.take(5)) ...[
+                    Row(
+                      children: [
+                        SizedBox(
+                          width: 44,
+                          child: Text(e.key,
+                              style: const TextStyle(fontSize: 11.5, color: ink2)),
+                        ),
+                        Expanded(
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(4),
+                            child: LinearProgressIndicator(
+                              value: (e.value / catTotal).clamp(0.02, 1.0),
+                              minHeight: 7,
+                              backgroundColor: const Color(0xFFEDEAE2),
+                              valueColor: const AlwaysStoppedAnimation(ink),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          '${(e.value / catTotal * 100).round()}%',
+                          style: const TextStyle(
+                            fontSize: 11,
+                            color: ink3,
+                            fontFeatures: [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                  ],
+                ],
+              ),
+            ),
+          ],
+
+          if (showcase.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            Text(
+              '$_reportYear 代表新入物品',
+              style: const TextStyle(
+                  fontSize: 12, fontWeight: FontWeight.w600, color: ink),
+            ),
+            const SizedBox(height: 8),
+            GridView.builder(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 3,
+                mainAxisSpacing: 8,
+                crossAxisSpacing: 8,
+                childAspectRatio: 0.86,
+              ),
+              itemCount: showcase.length,
+              itemBuilder: (_, i) {
+                final it = showcase[i];
+                return Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: card,
+                    borderRadius: BorderRadius.circular(13),
+                    border: Border.all(color: line, width: 0.7),
+                  ),
+                  child: Column(
+                    children: [
+                      Expanded(
+                        child: ProductPhotoStage(
+                          imageUrl: it.imageUrl,
+                          serverBaseUrl: widget.vm.serverConfig.baseUrl,
+                          fit: BoxFit.contain,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                      ),
+                      const SizedBox(height: 5),
+                      Text(
+                        it.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                            fontSize: 10.5, fontWeight: FontWeight.w500, color: ink),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ],
+
+          const SizedBox(height: 18),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text('渡物 · Duwu',
+                  style: TextStyle(
+                      fontSize: 11.5, fontWeight: FontWeight.w600, color: ink2)),
+              Text('Generated $_ymLabel',
+                  style: TextStyle(fontSize: 10.5, color: ink3)),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _annualKpi(
+    String title,
+    String sub,
+    String value,
+    Color valColor,
+    Color subColor,
+  ) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(title, style: TextStyle(fontSize: 11, color: subColor)),
+        const SizedBox(height: 4),
+        Text(
+          value,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: 17,
+            fontWeight: FontWeight.w700,
+            color: valColor,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
+        ),
+        const SizedBox(height: 2),
+        Text(sub, style: TextStyle(fontSize: 10.5, color: subColor)),
+      ],
+    );
+  }
+
+  Widget _annualHighlightCard({
+    required String label,
+    required AssetItem item,
+    required String metric,
+    required Color card,
+    required Color line,
+    required Color ink,
+    required Color ink3,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: card,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: line, width: 0.8),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: TextStyle(fontSize: 10.5, color: ink3)),
+          const SizedBox(height: 6),
+          Text(
+            item.name,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+                fontSize: 13, fontWeight: FontWeight.w600, color: ink),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            metric,
+            style: TextStyle(
+              fontSize: 11.5,
+              color: ink3,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

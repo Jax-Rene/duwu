@@ -56,6 +56,8 @@ class HairlineCard extends StatelessWidget {
 
 /// Renders bundled studio sample assets, self-hosted server uploads, or local picked files.
 class ProductPhotoStage extends StatelessWidget {
+  static String activeApiToken = '';
+
   const ProductPhotoStage({
     super.key,
     required this.imageUrl,
@@ -96,8 +98,10 @@ class ProductPhotoStage extends StatelessWidget {
       final base = serverBaseUrl.endsWith('/')
           ? serverBaseUrl.substring(0, serverBaseUrl.length - 1)
           : serverBaseUrl;
+      final token = activeApiToken.trim();
       content = Image.network(
         '$base$imageUrl',
+        headers: token.isNotEmpty ? {'Authorization': 'Bearer $token'} : null,
         fit: fit,
         errorBuilder: (_, _, _) => _placeholder(c),
       );

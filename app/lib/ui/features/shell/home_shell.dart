@@ -1,10 +1,17 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
+import '../../../data/services/native_bridge.dart';
 import '../../../data/services/update_service.dart';
 import '../../core/theme.dart';
+import '../../core/widgets.dart';
 import '../app_view_model.dart';
 import '../items/add_item_sheet.dart';
 import '../items/items_page.dart';
+import '../items/order_import_page.dart';
 import '../settings/update_sheet.dart';
 import '../spaces/spaces_page.dart';
 import '../stats/stats_page.dart';
@@ -22,11 +29,197 @@ class HomeShell extends StatefulWidget {
 class _HomeShellState extends State<HomeShell> {
   int _index = 0;
   final _updateService = UpdateService();
+  StreamSubscription<IncomingSharePayload>? _shareSub;
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _silentCheckUpdate());
+    NativeBridgeService.instance.init();
+    _shareSub =
+        NativeBridgeService.instance.onShareReceived.listen(_handleSharePayload);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _silentCheckUpdate();
+      _consumeInitialShare();
+    });
+  }
+
+  @override
+  void dispose() {
+    _shareSub?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _consumeInitialShare() async {
+    final initial = await NativeBridgeService.instance.consumeInitialShare();
+    if (initial != null && mounted) {
+      _handleSharePayload(initial);
+    }
+  }
+
+  void _handleSharePayload(IncomingSharePayload payload) {
+    if (!mounted) return;
+    if (payload.type == 'quick_add') {
+      setState(() => _index = 0);
+      showAddItemSheet(context, widget.vm);
+      return;
+    }
+    if (payload.type == 'text' && payload.text.trim().isNotEmpty) {
+      _showSharedTextActionSheet(payload.text.trim());
+      return;
+    }
+    if (payload.type == 'image' && payload.path.isNotEmpty) {
+      final file = File(payload.path);
+      if (!file.existsSync()) return;
+      _showSharedImageActionSheet(file);
+    }
+  }
+
+  void _showSharedTextActionSheet(String text) {
+    final c = context.g;
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: c.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const SheetHandle(),
+              Text(
+                '收到商品分享链接，如何处理？',
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                  color: c.ink,
+                ),
+              ),
+              const SizedBox(height: 12),
+              HairlineCard(
+                radius: 16,
+                child: Column(
+                  children: [
+                    ListTile(
+                      leading: Icon(Icons.shopping_bag_outlined, color: c.ink),
+                      title: const Text('电商平台导入为已有物品'),
+                      subtitle: Text(
+                        '直接抓取商品信息并渲染卡片入库',
+                        style: TextStyle(fontSize: 12, color: c.inkTertiary),
+                      ),
+                      onTap: () {
+                        Navigator.pop(ctx);
+                        Navigator.of(context).push(
+                          CupertinoPageRoute(
+                            builder: (_) => OrderImportPage(
+                              vm: widget.vm,
+                              initialShareText: text,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                    Divider(height: 1, color: c.hairline),
+                    ListTile(
+                      leading: Icon(Icons.favorite_border_rounded, color: c.ink),
+                      title: const Text('加入冷静期心愿单'),
+                      subtitle: Text(
+                        '先冷静几天再决定是否入手',
+                        style: TextStyle(fontSize: 12, color: c.inkTertiary),
+                      ),
+                      onTap: () {
+                        Navigator.pop(ctx);
+                        setState(() => _index = 3);
+                        showAddWishSheet(
+                          context,
+                          widget.vm,
+                          initialLinkText: text,
+                        );
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showSharedImageActionSheet(File file) {
+    final c = context.g;
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: c.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const SheetHandle(),
+              Text(
+                '收到分享图片，如何处理？',
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                  color: c.ink,
+                ),
+              ),
+              const SizedBox(height: 12),
+              HairlineCard(
+                radius: 16,
+                child: Column(
+                  children: [
+                    ListTile(
+                      leading: Icon(Icons.auto_awesome_outlined, color: c.ink),
+                      title: const Text('AI 识物并绘制贴图入库'),
+                      subtitle: Text('适合单件实物照片或商品详情截图',
+                          style: TextStyle(fontSize: 12, color: c.inkTertiary)),
+                      onTap: () {
+                        Navigator.pop(ctx);
+                        setState(() => _index = 0);
+                        showAddItemSheet(
+                          context,
+                          widget.vm,
+                          initialPhotoFile: file,
+                        );
+                      },
+                    ),
+                    Divider(height: 1, color: c.hairline),
+                    ListTile(
+                      leading: Icon(Icons.shopping_bag_outlined, color: c.ink),
+                      title: const Text('电商平台导入（商品 / 订单截图）'),
+                      subtitle: Text('适合京东 / 淘宝 / 得物 / 拼多多 / 抖音商城截图',
+                          style: TextStyle(fontSize: 12, color: c.inkTertiary)),
+                      onTap: () {
+                        Navigator.pop(ctx);
+                        Navigator.of(context).push(
+                          CupertinoPageRoute(
+                            builder: (_) => OrderImportPage(
+                              vm: widget.vm,
+                              initialImageFile: file,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _silentCheckUpdate() async {

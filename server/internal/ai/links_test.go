@@ -83,3 +83,44 @@ func TestParseEcommerceLinkShareCopyAndSticker(t *testing.T) {
 		t.Fatalf("expected generated sticker url, got empty")
 	}
 }
+
+func TestParseEcommerceLinkDewuAndDouyinMall(t *testing.T) {
+	pageSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<html><head><meta property="og:title" content="Nike Dunk Low 黑白熊猫 42码"/><meta property="og:image" content="https://cdn.example.com/dunk.jpg"/></head><body>ok</body></html>`))
+	}))
+	defer pageSrv.Close()
+
+	aiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":     "link_dewu",
+			"status": "completed",
+			"steps": []map[string]any{
+				{
+					"type": "model_output",
+					"content": []map[string]any{
+						{
+							"type": "text",
+							"text": `{"name":"Nike Dunk Low 黑白熊猫","brand":"Nike","category":"穿戴","price":699,"platform":"得物","room":"玄关","container":"鞋柜","reason":"得物正品入，经典黑白百搭款"}`,
+						},
+					},
+				},
+			},
+		})
+	}))
+	defer aiSrv.Close()
+
+	svc := ai.NewService(t.TempDir(), t.TempDir())
+	_, _ = svc.SaveConfig(ai.Config{APIKey: "AIzaTestKey123456", BaseURL: aiSrv.URL})
+
+	res, err := svc.ParseEcommerceLink(context.Background(), "【得物App】"+pageSrv.URL+" 点击查看 Nike Dunk Low", false)
+	if err != nil {
+		t.Fatalf("parse dewu link failed: %v", err)
+	}
+	if res.Platform != "得物" || res.Room != "玄关" || res.Container != "鞋柜" {
+		t.Fatalf("unexpected dewu parse result: %+v", res)
+	}
+	if res.ImageURL != "https://cdn.example.com/dunk.jpg" {
+		t.Fatalf("expected og:image extracted, got %q", res.ImageURL)
+	}
+}

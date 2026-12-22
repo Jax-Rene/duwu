@@ -1,0 +1,149 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+
+class IncomingSharePayload {
+  const IncomingSharePayload({
+    required this.type, // 'text' | 'image' | 'quick_add'
+    this.text = '',
+    this.path = '',
+  });
+
+  final String type;
+  final String text;
+  final String path;
+
+  factory IncomingSharePayload.fromMap(Map<dynamic, dynamic> map) {
+    return IncomingSharePayload(
+      type: map['type'] as String? ?? '',
+      text: map['text'] as String? ?? '',
+      path: map['path'] as String? ?? '',
+    );
+  }
+}
+
+class ScheduledReminder {
+  const ScheduledReminder({
+    required this.id,
+    required this.title,
+    required this.body,
+    required this.triggerAtMs,
+  });
+
+  final int id;
+  final String title;
+  final String body;
+  final int triggerAtMs;
+
+  Map<String, dynamic> toMap() => {
+        'id': id,
+        'title': title,
+        'body': body,
+        'triggerAtMs': triggerAtMs,
+      };
+}
+
+class NativeBridgeService {
+  NativeBridgeService._();
+
+  static final NativeBridgeService instance = NativeBridgeService._();
+  static const _channel = MethodChannel('com.duwu.app/native');
+
+  final _shareController = StreamController<IncomingSharePayload>.broadcast();
+  bool _initialized = false;
+
+  Stream<IncomingSharePayload> get onShareReceived => _shareController.stream;
+
+  void init() {
+    if (_initialized) return;
+    _initialized = true;
+    _channel.setMethodCallHandler((call) async {
+      if (call.method == 'onShareReceived' && call.arguments is Map) {
+        final payload = IncomingSharePayload.fromMap(call.arguments as Map);
+        if (payload.type.isNotEmpty) {
+          _shareController.add(payload);
+        }
+      }
+    });
+  }
+
+  Future<IncomingSharePayload?> consumeInitialShare() async {
+    if (!Platform.isAndroid) return null;
+    try {
+      final res = await _channel.invokeMethod<dynamic>('getInitialShare');
+      if (res is Map) {
+        final payload = IncomingSharePayload.fromMap(res);
+        if (payload.type.isNotEmpty) return payload;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<bool> requestNotificationPermission() async {
+    if (!Platform.isAndroid) return true;
+    try {
+      final granted =
+          await _channel.invokeMethod<bool>('requestNotificationPermission');
+      return granted ?? true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> syncReminders(List<ScheduledReminder> reminders) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _channel.invokeMethod<void>('syncReminders', {
+        'reminders': reminders.map((e) => e.toMap()).toList(),
+      });
+    } catch (_) {}
+  }
+
+  Future<void> showTestNotification({
+    String title = '渡物 · 轻提醒已就绪',
+    String body = '保修到期、心愿冷静期满与耗材保养将按时提醒你。',
+  }) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _channel.invokeMethod<void>('showNotificationNow', {
+        'id': 900001,
+        'title': title,
+        'body': body,
+      });
+    } catch (_) {}
+  }
+
+  Future<void> updateHomeWidget({
+    required String totalValueText,
+    required String dailyCostText,
+    required String subtitleText,
+    required String wishSummaryText,
+  }) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _channel.invokeMethod<void>('updateHomeWidget', {
+        'totalValue': totalValueText,
+        'dailyCost': dailyCostText,
+        'subtitle': subtitleText,
+        'wishSummary': wishSummaryText,
+      });
+    } catch (_) {}
+  }
+
+  Future<String> saveFileToDownloads({
+    required Uint8List bytes,
+    required String fileName,
+    required String mimeType,
+  }) async {
+    if (!Platform.isAndroid) {
+      throw UnsupportedError('仅支持 Android 端导出下载');
+    }
+    final loc = await _channel.invokeMethod<String>('saveFileToDownloads', {
+      'bytes': bytes,
+      'fileName': fileName,
+      'mimeType': mimeType,
+    });
+    return loc ?? '下载/$fileName';
+  }
+}

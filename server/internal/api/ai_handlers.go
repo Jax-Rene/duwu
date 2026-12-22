@@ -157,3 +157,25 @@ func (h *Handler) AIParseLink(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, res)
 }
+
+func (h *Handler) AIGenerateResaleCopy(w http.ResponseWriter, r *http.Request) {
+	var body ai.ResaleRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<18)).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	if strings.TrimSpace(body.Name) == "" {
+		writeError(w, http.StatusBadRequest, "name is required")
+		return
+	}
+	res, err := h.aiSvc.GenerateResaleCopy(r.Context(), body)
+	if errors.Is(err, ai.ErrNotConfigured) {
+		writeError(w, http.StatusPreconditionFailed, "尚未配置 Gemini API Key，请先在设置页填入")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}

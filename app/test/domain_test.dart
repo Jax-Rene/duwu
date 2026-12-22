@@ -1,7 +1,12 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:duwu_app/data/repositories/duwu_repository.dart';
+import 'package:duwu_app/data/services/api_client.dart';
+import 'package:duwu_app/data/services/local_storage.dart';
 import 'package:duwu_app/data/services/update_service.dart';
 import 'package:duwu_app/domain/models/item.dart';
 import 'package:duwu_app/domain/models/wish.dart';
+import 'package:duwu_app/ui/features/app_view_model.dart';
+import 'package:duwu_app/ui/features/items/order_import_page.dart';
 
 void main() {
   group('AssetItem daily depreciation', () {
@@ -72,4 +77,218 @@ void main() {
       expect(isNewerSemver('1.0.0', '0.9.9'), isTrue);
     });
   });
+
+  group('AssetItem maintenance & receipts', () {
+    test('calculates maintenance due state and serializes receiptUrls', () {
+      final ref = DateTime(2026, 12, 20);
+      const item = AssetItem(
+        id: 'm1',
+        name: '意式咖啡机',
+        brand: 'Breville',
+        category: '家居',
+        price: 4500,
+        purchaseDate: '2026-01-01',
+        status: ItemStatus.active,
+        room: '厨房',
+        container: '吧台',
+        receiptUrls: ['/uploads/invoice.jpg', '/uploads/warranty.png'],
+        maintenanceDays: 90,
+        lastMaintainedDate: '2026-09-25', // +90d = 2026-12-24 (4 days left)
+      );
+
+      expect(item.maintenanceDaysLeft(ref), 4);
+      expect(item.isMaintenanceDue(ref), isTrue);
+      expect(item.needsAttention(ref), isTrue);
+
+      final roundTrip = AssetItem.fromJson(item.toJson());
+      expect(roundTrip.receiptUrls, ['/uploads/invoice.jpg', '/uploads/warranty.png']);
+      expect(roundTrip.maintenanceDays, 90);
+      expect(roundTrip.lastMaintainedDate, '2026-09-25');
+    });
+  });
+
+  group('DuwuSnapshot archivedWishes', () {
+    test('preserves archivedWishes across JSON serialization', () {
+      const snap = DuwuSnapshot(
+        items: [],
+        wishes: [],
+        archivedWishes: [
+          WishItem(
+            id: 'w_old',
+            name: '降噪耳机',
+            brand: 'Sony',
+            category: '数码',
+            price: 1999,
+            createdDate: '2026-11-01',
+            coolDays: 14,
+            status: WishStatus.abandoned,
+          ),
+        ],
+        savedAmount: 1999,
+        resistedCount: 1,
+      );
+      final parsed = DuwuSnapshot.fromJson(snap.toJson());
+      expect(parsed.archivedWishes.length, 1);
+      expect(parsed.archivedWishes.first.status, WishStatus.abandoned);
+      expect(parsed.archivedWishes.first.remainingCoolDays(DateTime(2026, 11, 5)), 10);
+    });
+  });
+
+  group('Hidden items isolation', () {
+    test('serializes hidden flag and defaults to false for legacy payloads', () {
+      final legacy = AssetItem.fromJson(const {
+        'id': 'legacy_1',
+        'name': '旧物件',
+        'brand': 'Test',
+        'category': '数码',
+        'price': 500,
+        'purchaseDate': '2026-01-01',
+        'status': 'active',
+        'room': '书房',
+        'container': '',
+      });
+      expect(legacy.hidden, isFalse);
+
+      final hiddenItem = legacy.copyWith(hidden: true);
+      final roundTrip = AssetItem.fromJson(hiddenItem.toJson());
+      expect(roundTrip.hidden, isTrue);
+    });
+
+    test('excludes hidden items from public totals, lists, and rooms', () async {
+      final storage = _InMemoryStorage(
+        const DuwuSnapshot(
+          items: [
+            AssetItem(
+              id: 'pub_1',
+              name: '公开笔记本',
+              brand: 'Apple',
+              category: '数码',
+              price: 10000,
+              purchaseDate: '2026-01-01',
+              status: ItemStatus.active,
+              room: '书房',
+              container: '桌面',
+              hidden: false,
+            ),
+            AssetItem(
+              id: 'hid_1',
+              name: '隐藏手办',
+              brand: 'Secret',
+              category: '兴趣',
+              price: 4000,
+              purchaseDate: '2026-01-01',
+              status: ItemStatus.active,
+              room: '私密柜',
+              container: '暗格',
+              hidden: true,
+            ),
+            AssetItem(
+              id: 'hid_2',
+              name: '隐藏退役物',
+              brand: 'Secret',
+              category: '兴趣',
+              price: 1200,
+              purchaseDate: '2025-01-01',
+              status: ItemStatus.retired,
+              room: '私密柜',
+              container: '',
+              recovered: 600,
+              retiredDate: '2026-01-01',
+              hidden: true,
+            ),
+          ],
+          wishes: [],
+          archivedWishes: [],
+          savedAmount: 0,
+          resistedCount: 0,
+        ),
+      );
+      final repo = DuwuRepository(storage: storage, apiClient: ApiClient());
+      await repo.init();
+      final vm = AppViewModel(repository: repo);
+
+      // Public scope strictly excludes hidden items
+      expect(vm.allItems.map((e) => e.id).toList(), ['pub_1']);
+      expect(vm.inUseItems.map((e) => e.id).toList(), ['pub_1']);
+      expect(vm.filteredItems.map((e) => e.id).toList(), ['pub_1']);
+      expect(vm.totalActiveValue, 10000);
+      expect(vm.totalRecovered, 0);
+      expect(vm.retiredCount, 0);
+      expect(vm.existingRooms, ['书房']);
+
+      // Hidden scope tracks hidden items and combined totals separately
+      expect(vm.hiddenItems.length, 2);
+      expect(vm.hiddenInUseItems.map((e) => e.id).toList(), ['hid_1']);
+      expect(vm.hiddenRetiredCount, 1);
+      expect(vm.hiddenActiveValue, 4000);
+      expect(vm.combinedActiveValue, 14000);
+      expect(vm.findItemById('hid_1')?.name, '隐藏手办');
+    });
+  });
+
+  group('E-commerce clipboard detection', () {
+    test('detects JD, Taobao, Dewu, Pinduoduo, Douyin Mall share links', () {
+      expect(
+        detectEcommerceSharePlatform('https://item.m.jd.com/product/10001234.html'),
+        '京东',
+      );
+      expect(
+        detectEcommerceSharePlatform('【淘宝】https://e.tb.cn/h.g8abc「索尼降噪耳机」点击链接'),
+        '淘宝',
+      );
+      expect(
+        detectEcommerceSharePlatform('【得物App】https://dw4.co/t/A/12345 Nike Dunk Low'),
+        '得物',
+      );
+      expect(
+        detectEcommerceSharePlatform('https://mobile.yangkeduo.com/goods.html?goods_id=123'),
+        '拼多多',
+      );
+      expect(
+        detectEcommerceSharePlatform('8.92 复制打开抖音商城，看看【好物】https://v.douyin.com/iR123/'),
+        '抖音商城',
+      );
+      expect(
+        detectEcommerceSharePlatform('【淘宝】￥AbC123DeF￥ 复制口令打开淘宝'),
+        '淘宝',
+      );
+    });
+
+    test('ignores ordinary non-shopping clipboard text', () {
+      expect(detectEcommerceSharePlatform(''), isNull);
+      expect(detectEcommerceSharePlatform('今天晚上去吃火锅'), isNull);
+      expect(detectEcommerceSharePlatform('我昨天去了京东附近吃饭'), isNull);
+      expect(detectEcommerceSharePlatform('https://example.com/blog/hello'), isNull);
+    });
+  });
+}
+
+class _InMemoryStorage extends LocalStorageService {
+  _InMemoryStorage(this._snapshot);
+
+  DuwuSnapshot _snapshot;
+
+  @override
+  Future<DuwuSnapshot> loadSnapshot() async => _snapshot;
+
+  @override
+  Future<void> saveSnapshot(DuwuSnapshot snapshot) async {
+    _snapshot = snapshot;
+  }
+
+  @override
+  Future<ServerConfig> loadServerConfig() async => const ServerConfig();
+
+  @override
+  Future<String> loadThemeMode() async => 'system';
+
+  @override
+  Future<List<PendingSyncOp>> loadPendingOps() async => [];
+
+  @override
+  Future<List<String>> loadCustomCategories() async => [];
+
+  @override
+  Future<ReminderSettings> loadReminderSettings() async =>
+      const ReminderSettings();
 }

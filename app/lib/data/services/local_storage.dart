@@ -6,6 +6,82 @@ import '../../domain/models/item.dart';
 import '../../domain/models/wish.dart';
 import 'api_client.dart';
 
+class ReminderSettings {
+  const ReminderSettings({
+    this.enabled = true,
+    this.warrantyAlerts = true,
+    this.wishAlerts = true,
+    this.maintenanceAlerts = true,
+  });
+
+  final bool enabled;
+  final bool warrantyAlerts;
+  final bool wishAlerts;
+  final bool maintenanceAlerts;
+
+  ReminderSettings copyWith({
+    bool? enabled,
+    bool? warrantyAlerts,
+    bool? wishAlerts,
+    bool? maintenanceAlerts,
+  }) {
+    return ReminderSettings(
+      enabled: enabled ?? this.enabled,
+      warrantyAlerts: warrantyAlerts ?? this.warrantyAlerts,
+      wishAlerts: wishAlerts ?? this.wishAlerts,
+      maintenanceAlerts: maintenanceAlerts ?? this.maintenanceAlerts,
+    );
+  }
+
+  factory ReminderSettings.fromJson(Map<String, dynamic> json) {
+    return ReminderSettings(
+      enabled: json['enabled'] as bool? ?? true,
+      warrantyAlerts: json['warrantyAlerts'] as bool? ?? true,
+      wishAlerts: json['wishAlerts'] as bool? ?? true,
+      maintenanceAlerts: json['maintenanceAlerts'] as bool? ?? true,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'enabled': enabled,
+        'warrantyAlerts': warrantyAlerts,
+        'wishAlerts': wishAlerts,
+        'maintenanceAlerts': maintenanceAlerts,
+      };
+}
+
+class PendingSyncOp {
+  const PendingSyncOp({
+    required this.id,
+    required this.type,
+    required this.payload,
+    required this.createdAtMs,
+  });
+
+  final String id;
+  final String type;
+  final Map<String, dynamic> payload;
+  final int createdAtMs;
+
+  factory PendingSyncOp.fromJson(Map<String, dynamic> json) {
+    return PendingSyncOp(
+      id: json['id'] as String? ?? '',
+      type: json['type'] as String? ?? '',
+      payload: Map<String, dynamic>.from(
+        json['payload'] as Map? ?? const {},
+      ),
+      createdAtMs: (json['createdAtMs'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'type': type,
+        'payload': payload,
+        'createdAtMs': createdAtMs,
+      };
+}
+
 class LocalStorageService {
   static const _kSnapshot = 'duwu_snapshot_v1';
   static const _kPurgedMockV2 = 'duwu_purged_mock_v2';
@@ -13,6 +89,9 @@ class LocalStorageService {
   static const _kApiToken = 'duwu_api_token';
   static const _kDarkMode = 'duwu_dark_mode';
   static const _kThemeMode = 'duwu_theme_mode';
+  static const _kPendingOps = 'duwu_pending_ops_v1';
+  static const _kCustomCategories = 'duwu_custom_categories_v1';
+  static const _kReminderSettings = 'duwu_reminder_settings_v1';
 
   Future<DuwuSnapshot> loadSnapshot() async {
     final prefs = await SharedPreferences.getInstance();
@@ -22,7 +101,6 @@ class LocalStorageService {
     if (raw != null && raw.isNotEmpty) {
       try {
         var snap = DuwuSnapshot.fromJson(jsonDecode(raw) as Map<String, dynamic>);
-        // Automatically strip legacy built-in demo/mock seed_* records once on upgrade
         if (!purgedMock) {
           final realItems =
               snap.items.where((i) => !i.id.startsWith('seed_')).toList();
@@ -33,6 +111,7 @@ class LocalStorageService {
           snap = DuwuSnapshot(
             items: realItems,
             wishes: realWishes,
+            archivedWishes: snap.archivedWishes,
             savedAmount: hadMock && realWishes.isEmpty ? 0 : snap.savedAmount,
             resistedCount: hadMock && realWishes.isEmpty ? 0 : snap.resistedCount,
           );
@@ -47,6 +126,7 @@ class LocalStorageService {
     const empty = DuwuSnapshot(
       items: [],
       wishes: [],
+      archivedWishes: [],
       savedAmount: 0,
       resistedCount: 0,
     );
@@ -57,6 +137,57 @@ class LocalStorageService {
   Future<void> saveSnapshot(DuwuSnapshot snapshot) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kSnapshot, jsonEncode(snapshot.toJson()));
+  }
+
+  Future<List<PendingSyncOp>> loadPendingOps() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_kPendingOps);
+    if (raw == null || raw.isEmpty) return [];
+    try {
+      final list = jsonDecode(raw) as List<dynamic>;
+      return list
+          .whereType<Map<String, dynamic>>()
+          .map(PendingSyncOp.fromJson)
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<void> savePendingOps(List<PendingSyncOp> ops) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      _kPendingOps,
+      jsonEncode(ops.map((e) => e.toJson()).toList()),
+    );
+  }
+
+  Future<List<String>> loadCustomCategories() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getStringList(_kCustomCategories) ?? [];
+  }
+
+  Future<void> saveCustomCategories(List<String> categories) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_kCustomCategories, categories);
+  }
+
+  Future<ReminderSettings> loadReminderSettings() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_kReminderSettings);
+    if (raw == null || raw.isEmpty) return const ReminderSettings();
+    try {
+      return ReminderSettings.fromJson(
+        jsonDecode(raw) as Map<String, dynamic>,
+      );
+    } catch (_) {
+      return const ReminderSettings();
+    }
+  }
+
+  Future<void> saveReminderSettings(ReminderSettings settings) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_kReminderSettings, jsonEncode(settings.toJson()));
   }
 
   Future<ServerConfig> loadServerConfig() async {
@@ -97,6 +228,7 @@ class LocalStorageService {
     return const DuwuSnapshot(
       items: <AssetItem>[],
       wishes: <WishItem>[],
+      archivedWishes: <WishItem>[],
       savedAmount: 0,
       resistedCount: 0,
     );

@@ -5,8 +5,11 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
+	"strings"
 	"time"
 
 	"github.com/duwu/server/internal/model"
@@ -28,29 +31,74 @@ func newID(prefix string) string {
 	return prefix + "_" + hex.EncodeToString(b)
 }
 
+func encodeReceiptURLs(urls []string) string {
+	cleaned := make([]string, 0, len(urls))
+	seen := make(map[string]struct{}, len(urls))
+	for _, u := range urls {
+		u = strings.TrimSpace(u)
+		if u == "" {
+			continue
+		}
+		if _, ok := seen[u]; ok {
+			continue
+		}
+		seen[u] = struct{}{}
+		cleaned = append(cleaned, u)
+	}
+	b, err := json.Marshal(cleaned)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
+}
+
+func decodeReceiptURLs(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "[]" {
+		return []string{}
+	}
+	var out []string
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return []string{}
+	}
+	if out == nil {
+		return []string{}
+	}
+	return out
+}
+
 func (s *Store) Snapshot(ctx context.Context) (model.Snapshot, error) {
 	items, err := s.ListItems(ctx)
 	if err != nil {
 		return model.Snapshot{}, err
 	}
-	wishes, saved, resisted, err := s.ListWishes(ctx)
+	wishes, archived, saved, resisted, err := s.ListWishes(ctx)
 	if err != nil {
 		return model.Snapshot{}, err
 	}
 	return model.Snapshot{
-		ServerTime:    time.Now().UTC(),
-		Items:         items,
-		Wishes:        wishes,
-		SavedAmount:   saved,
-		ResistedCount: resisted,
+		ServerTime:     time.Now().UTC(),
+		Items:          items,
+		Wishes:         wishes,
+		ArchivedWishes: archived,
+		SavedAmount:    saved,
+		ResistedCount:  resisted,
 	}, nil
+}
+
+func boolToInt(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
 }
 
 func (s *Store) ListItems(ctx context.Context) ([]model.AssetItem, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, name, brand, category, price, purchase_date, status, room, container,
 		       warranty_end, serial_number, channel, note, image_url,
-		       recovered, retired_date, retired_reason, created_at, updated_at
+		       receipt_urls, maintenance_days, last_maintained_date,
+		       recovered, retired_date, retired_reason, hidden, created_at, updated_at
 		FROM items
 		ORDER BY purchase_date DESC, created_at DESC
 	`)
@@ -64,15 +112,19 @@ func (s *Store) ListItems(ctx context.Context) ([]model.AssetItem, error) {
 
 	for rows.Next() {
 		var it model.AssetItem
-		var createdStr, updatedStr string
+		var receiptJSON, createdStr, updatedStr string
+		var hiddenInt int
 		if err := rows.Scan(
 			&it.ID, &it.Name, &it.Brand, &it.Category, &it.Price, &it.PurchaseDate,
 			&it.Status, &it.Room, &it.Container, &it.WarrantyEnd, &it.SerialNumber,
-			&it.Channel, &it.Note, &it.ImageURL, &it.Recovered, &it.RetiredDate,
-			&it.RetiredReason, &createdStr, &updatedStr,
+			&it.Channel, &it.Note, &it.ImageURL,
+			&receiptJSON, &it.MaintenanceDays, &it.LastMaintainedDate,
+			&it.Recovered, &it.RetiredDate, &it.RetiredReason, &hiddenInt, &createdStr, &updatedStr,
 		); err != nil {
 			return nil, err
 		}
+		it.Hidden = hiddenInt != 0
+		it.ReceiptURLs = decodeReceiptURLs(receiptJSON)
 		it.CreatedAt, _ = time.Parse(time.RFC3339, createdStr)
 		it.UpdatedAt, _ = time.Parse(time.RFC3339, updatedStr)
 		it.Extras = make([]model.ItemExtra, 0)
@@ -107,17 +159,20 @@ func (s *Store) ListItems(ctx context.Context) ([]model.AssetItem, error) {
 
 func (s *Store) GetItem(ctx context.Context, id string) (model.AssetItem, error) {
 	var it model.AssetItem
-	var createdStr, updatedStr string
+	var receiptJSON, createdStr, updatedStr string
+	var hiddenInt int
 	err := s.db.QueryRowContext(ctx, `
 		SELECT id, name, brand, category, price, purchase_date, status, room, container,
 		       warranty_end, serial_number, channel, note, image_url,
-		       recovered, retired_date, retired_reason, created_at, updated_at
+		       receipt_urls, maintenance_days, last_maintained_date,
+		       recovered, retired_date, retired_reason, hidden, created_at, updated_at
 		FROM items WHERE id = ?
 	`, id).Scan(
 		&it.ID, &it.Name, &it.Brand, &it.Category, &it.Price, &it.PurchaseDate,
 		&it.Status, &it.Room, &it.Container, &it.WarrantyEnd, &it.SerialNumber,
-		&it.Channel, &it.Note, &it.ImageURL, &it.Recovered, &it.RetiredDate,
-		&it.RetiredReason, &createdStr, &updatedStr,
+		&it.Channel, &it.Note, &it.ImageURL,
+		&receiptJSON, &it.MaintenanceDays, &it.LastMaintainedDate,
+		&it.Recovered, &it.RetiredDate, &it.RetiredReason, &hiddenInt, &createdStr, &updatedStr,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return model.AssetItem{}, ErrNotFound
@@ -125,11 +180,13 @@ func (s *Store) GetItem(ctx context.Context, id string) (model.AssetItem, error)
 	if err != nil {
 		return model.AssetItem{}, err
 	}
+	it.Hidden = hiddenInt != 0
+	it.ReceiptURLs = decodeReceiptURLs(receiptJSON)
 	it.CreatedAt, _ = time.Parse(time.RFC3339, createdStr)
 	it.UpdatedAt, _ = time.Parse(time.RFC3339, updatedStr)
 	it.Extras = make([]model.ItemExtra, 0)
 
-	rows, err := s.db.QueryContext(ctx, `SELECT id, item_id, name, amount, date FROM item_extras WHERE item_id = ? ORDER BY date ASC`, id)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, item_id, name, amount, date FROM item_extras WHERE item_id = ? ORDER BY date ASC, id ASC`, id)
 	if err != nil {
 		return model.AssetItem{}, err
 	}
@@ -161,10 +218,14 @@ func (s *Store) UpsertItem(ctx context.Context, it model.AssetItem) (model.Asset
 	if it.PurchaseDate == "" {
 		it.PurchaseDate = now.Format("2006-01-02")
 	}
+	if it.MaintenanceDays < 0 {
+		it.MaintenanceDays = 0
+	}
 	if it.CreatedAt.IsZero() {
 		it.CreatedAt = now
 	}
 	it.UpdatedAt = now
+	receiptJSON := encodeReceiptURLs(it.ReceiptURLs)
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -176,8 +237,9 @@ func (s *Store) UpsertItem(ctx context.Context, it model.AssetItem) (model.Asset
 		INSERT INTO items (
 			id, name, brand, category, price, purchase_date, status, room, container,
 			warranty_end, serial_number, channel, note, image_url,
-			recovered, retired_date, retired_reason, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			receipt_urls, maintenance_days, last_maintained_date,
+			recovered, retired_date, retired_reason, hidden, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			name=excluded.name,
 			brand=excluded.brand,
@@ -192,15 +254,21 @@ func (s *Store) UpsertItem(ctx context.Context, it model.AssetItem) (model.Asset
 			channel=excluded.channel,
 			note=excluded.note,
 			image_url=excluded.image_url,
+			receipt_urls=excluded.receipt_urls,
+			maintenance_days=excluded.maintenance_days,
+			last_maintained_date=excluded.last_maintained_date,
 			recovered=excluded.recovered,
 			retired_date=excluded.retired_date,
 			retired_reason=excluded.retired_reason,
+			hidden=excluded.hidden,
 			updated_at=excluded.updated_at
 	`,
 		it.ID, it.Name, it.Brand, it.Category, it.Price, it.PurchaseDate,
 		string(it.Status), it.Room, it.Container, it.WarrantyEnd, it.SerialNumber,
-		it.Channel, it.Note, it.ImageURL, it.Recovered, it.RetiredDate,
-		it.RetiredReason, it.CreatedAt.Format(time.RFC3339), it.UpdatedAt.Format(time.RFC3339),
+		it.Channel, it.Note, it.ImageURL,
+		receiptJSON, it.MaintenanceDays, it.LastMaintainedDate,
+		it.Recovered, it.RetiredDate, it.RetiredReason, boolToInt(it.Hidden),
+		it.CreatedAt.Format(time.RFC3339), it.UpdatedAt.Format(time.RFC3339),
 	)
 	if err != nil {
 		return model.AssetItem{}, err
@@ -246,11 +314,42 @@ func (s *Store) AddExtra(ctx context.Context, itemID string, ex model.ItemExtra)
 		ex.Date = time.Now().UTC().Format("2006-01-02")
 	}
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO item_extras (id, item_id, name, amount, date) VALUES (?, ?, ?, ?, ?)`,
+		`INSERT INTO item_extras (id, item_id, name, amount, date) VALUES (?, ?, ?, ?, ?)
+		 ON CONFLICT(id) DO UPDATE SET name=excluded.name, amount=excluded.amount, date=excluded.date`,
 		ex.ID, itemID, ex.Name, ex.Amount, ex.Date,
 	)
 	if err != nil {
 		return model.AssetItem{}, err
+	}
+	_, _ = s.db.ExecContext(ctx, `UPDATE items SET updated_at = ? WHERE id = ?`, time.Now().UTC().Format(time.RFC3339), itemID)
+	return s.GetItem(ctx, itemID)
+}
+
+func (s *Store) UpdateExtra(ctx context.Context, itemID string, ex model.ItemExtra) (model.AssetItem, error) {
+	if ex.Date == "" {
+		ex.Date = time.Now().UTC().Format("2006-01-02")
+	}
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE item_extras SET name = ?, amount = ?, date = ? WHERE id = ? AND item_id = ?`,
+		ex.Name, ex.Amount, ex.Date, ex.ID, itemID,
+	)
+	if err != nil {
+		return model.AssetItem{}, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return model.AssetItem{}, ErrNotFound
+	}
+	_, _ = s.db.ExecContext(ctx, `UPDATE items SET updated_at = ? WHERE id = ?`, time.Now().UTC().Format(time.RFC3339), itemID)
+	return s.GetItem(ctx, itemID)
+}
+
+func (s *Store) DeleteExtra(ctx context.Context, itemID, extraID string) (model.AssetItem, error) {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM item_extras WHERE id = ? AND item_id = ?`, extraID, itemID)
+	if err != nil {
+		return model.AssetItem{}, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return model.AssetItem{}, ErrNotFound
 	}
 	_, _ = s.db.ExecContext(ctx, `UPDATE items SET updated_at = ? WHERE id = ?`, time.Now().UTC().Format(time.RFC3339), itemID)
 	return s.GetItem(ctx, itemID)
@@ -286,20 +385,82 @@ func (s *Store) DeleteItem(ctx context.Context, id string) error {
 	return nil
 }
 
+// ---- Space Management ----
+
+func (s *Store) RenameSpace(ctx context.Context, oldRoom, newRoom, oldContainer, newContainer string) (int64, error) {
+	now := time.Now().UTC().Format(time.RFC3339)
+	oldRoom = strings.TrimSpace(oldRoom)
+	newRoom = strings.TrimSpace(newRoom)
+	if oldRoom == "" || newRoom == "" {
+		return 0, errors.New("oldRoom and newRoom are required")
+	}
+	var (
+		res sql.Result
+		err error
+	)
+	if oldContainer != "" {
+		res, err = s.db.ExecContext(ctx, `
+			UPDATE items
+			SET room = ?, container = ?, updated_at = ?
+			WHERE room = ? AND container = ?
+		`, newRoom, strings.TrimSpace(newContainer), now, oldRoom, oldContainer)
+	} else {
+		res, err = s.db.ExecContext(ctx, `
+			UPDATE items
+			SET room = ?, updated_at = ?
+			WHERE room = ?
+		`, newRoom, now, oldRoom)
+	}
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+func (s *Store) MoveItems(ctx context.Context, itemIDs []string, targetRoom, targetContainer string) (int64, error) {
+	targetRoom = strings.TrimSpace(targetRoom)
+	if targetRoom == "" || len(itemIDs) == 0 {
+		return 0, errors.New("itemIds and room are required")
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	var total int64
+	for _, id := range itemIDs {
+		res, err := tx.ExecContext(ctx, `
+			UPDATE items SET room = ?, container = ?, updated_at = ? WHERE id = ?
+		`, targetRoom, strings.TrimSpace(targetContainer), now, id)
+		if err != nil {
+			return 0, err
+		}
+		n, _ := res.RowsAffected()
+		total += n
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return total, nil
+}
+
 // ---- Wishes ----
 
-func (s *Store) ListWishes(ctx context.Context) ([]model.WishItem, float64, int, error) {
+func (s *Store) ListWishes(ctx context.Context) ([]model.WishItem, []model.WishItem, float64, int, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, name, brand, category, price, created_date, cool_days, reason, image_url, status, updated_at
 		FROM wishes
 		ORDER BY created_date DESC, updated_at DESC
 	`)
 	if err != nil {
-		return nil, 0, 0, err
+		return nil, nil, 0, 0, err
 	}
 	defer rows.Close()
 
 	waiting := make([]model.WishItem, 0)
+	archived := make([]model.WishItem, 0)
 	var savedAmount float64
 	var resistedCount int
 
@@ -310,18 +471,21 @@ func (s *Store) ListWishes(ctx context.Context) ([]model.WishItem, float64, int,
 			&w.ID, &w.Name, &w.Brand, &w.Category, &w.Price,
 			&w.CreatedDate, &w.CoolDays, &w.Reason, &w.ImageURL, &w.Status, &updatedStr,
 		); err != nil {
-			return nil, 0, 0, err
+			return nil, nil, 0, 0, err
 		}
 		w.UpdatedAt, _ = time.Parse(time.RFC3339, updatedStr)
 		switch w.Status {
 		case model.WishAbandoned:
 			savedAmount += w.Price
 			resistedCount++
+			archived = append(archived, w)
+		case model.WishBought:
+			archived = append(archived, w)
 		case model.WishWaiting:
 			waiting = append(waiting, w)
 		}
 	}
-	return waiting, savedAmount, resistedCount, rows.Err()
+	return waiting, archived, savedAmount, resistedCount, rows.Err()
 }
 
 func (s *Store) UpsertWish(ctx context.Context, w model.WishItem) (model.WishItem, error) {
@@ -387,7 +551,48 @@ func (s *Store) DeleteWish(ctx context.Context, id string) error {
 	return nil
 }
 
-// ImportSnapshot replaces or merges a backup snapshot cleanly in one transaction.
+// ReferencedUploadFiles returns basenames of all /uploads/<file> images referenced by items or wishes.
+func (s *Store) ReferencedUploadFiles(ctx context.Context) (map[string]bool, error) {
+	refs := make(map[string]bool)
+	addRef := func(u string) {
+		u = strings.TrimSpace(u)
+		if idx := strings.Index(u, "/uploads/"); idx >= 0 {
+			rest := u[idx+len("/uploads/"):]
+			if q := strings.IndexAny(rest, "?#"); q >= 0 {
+				rest = rest[:q]
+			}
+			base := path.Base(rest)
+			if base != "" && base != "." && base != "/" {
+				refs[base] = true
+			}
+		}
+	}
+
+	items, err := s.ListItems(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, it := range items {
+		addRef(it.ImageURL)
+		for _, r := range it.ReceiptURLs {
+			addRef(r)
+		}
+	}
+
+	waiting, archived, _, _, err := s.ListWishes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, w := range waiting {
+		addRef(w.ImageURL)
+	}
+	for _, w := range archived {
+		addRef(w.ImageURL)
+	}
+	return refs, nil
+}
+
+// ImportSnapshot replaces or merges a backup snapshot cleanly.
 func (s *Store) ImportSnapshot(ctx context.Context, snap model.Snapshot) error {
 	for _, it := range snap.Items {
 		if _, err := s.UpsertItem(ctx, it); err != nil {
@@ -397,6 +602,11 @@ func (s *Store) ImportSnapshot(ctx context.Context, snap model.Snapshot) error {
 	for _, w := range snap.Wishes {
 		if _, err := s.UpsertWish(ctx, w); err != nil {
 			return fmt.Errorf("import wish %s: %w", w.ID, err)
+		}
+	}
+	for _, w := range snap.ArchivedWishes {
+		if _, err := s.UpsertWish(ctx, w); err != nil {
+			return fmt.Errorf("import archived wish %s: %w", w.ID, err)
 		}
 	}
 	return nil

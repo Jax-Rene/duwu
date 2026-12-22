@@ -1,0 +1,617 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>渡物 · Duwu Web 控制台</title>
+  <style>
+    :root {
+      --bg: #F6F4EF;
+      --surface: #FFFFFF;
+      --subtle: #EFECE5;
+      --ink: #1B1A17;
+      --ink2: #57534C;
+      --ink3: #8C867C;
+      --line: rgba(27,26,23,.10);
+      --sage: #3D6B59;
+      --ochre: #A96F2D;
+      --crimson: #A83E3B;
+      --action-bg: #1B1A17;
+      --action-fg: #FAF8F4;
+      --radius: 16px;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0D0D0C;
+        --surface: #171715;
+        --subtle: #21211E;
+        --ink: #F2EFE9;
+        --ink2: #B3AEA4;
+        --ink3: #7A756D;
+        --line: rgba(242,239,233,.11);
+        --sage: #72B397;
+        --ochre: #DFAA62;
+        --crimson: #E07572;
+        --action-bg: #F2EFE9;
+        --action-fg: #141412;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      -webkit-font-smoothing: antialiased;
+    }
+    .wrap { max-width: 1120px; margin: 0 auto; padding: 28px 20px 64px; }
+    header {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 12px; padding-bottom: 18px; border-bottom: 1px solid var(--line);
+    }
+    .brand h1 { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -0.02em; }
+    .brand p { margin: 4px 0 0; font-size: 12.5px; color: var(--ink3); }
+    .tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+    .tab {
+      border: 1px solid var(--line); background: transparent; color: var(--ink2);
+      padding: 7px 14px; border-radius: 999px; font-size: 13px; cursor: pointer;
+    }
+    .tab.active { background: var(--action-bg); color: var(--action-fg); border-color: transparent; }
+    .btn {
+      border: 1px solid var(--line); background: var(--surface); color: var(--ink);
+      padding: 8px 14px; border-radius: 10px; font-size: 13px; cursor: pointer;
+    }
+    .btn.primary { background: var(--action-bg); color: var(--action-fg); border-color: transparent; }
+    .btn.danger { color: var(--crimson); }
+    .btn:disabled { opacity: .5; cursor: not-allowed; }
+    .card {
+      background: var(--surface); border: 1px solid var(--line);
+      border-radius: var(--radius); padding: 18px;
+    }
+    .stats-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px; margin: 20px 0;
+    }
+    .stat-label { font-size: 12px; color: var(--ink3); }
+    .stat-val { font-size: 24px; font-weight: 600; margin-top: 6px; font-variant-numeric: tabular-nums; }
+    .sage { color: var(--sage); }
+    .ochre { color: var(--ochre); }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; align-items: center; }
+    input, select, textarea {
+      background: var(--subtle); border: 1px solid transparent; color: var(--ink);
+      border-radius: 10px; padding: 9px 12px; font-size: 13.5px; outline: none;
+    }
+    input:focus, select:focus, textarea:focus { border-color: var(--ink3); }
+    table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+    th, td { text-align: left; padding: 11px 10px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+    th { font-size: 12px; color: var(--ink3); font-weight: 500; }
+    .thumb {
+      width: 40px; height: 40px; border-radius: 10px; object-fit: contain;
+      background: var(--subtle); border: 1px solid var(--line);
+    }
+    .item-cell { display: flex; align-items: center; gap: 10px; }
+    .sub { font-size: 12px; color: var(--ink3); margin-top: 2px; }
+    .pill {
+      display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11.5px;
+      background: var(--subtle); color: var(--ink2);
+    }
+    .pill.idle { color: var(--ochre); }
+    .pill.retired { color: var(--ink3); }
+    .pill.sage { color: var(--sage); }
+    .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .auth-box { max-width: 420px; margin: 80px auto; }
+    .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+    .modal-bg {
+      position: fixed; inset: 0; background: rgba(0,0,0,.45); display: none;
+      align-items: center; justify-content: center; padding: 16px; z-index: 50;
+    }
+    .modal-bg.open { display: flex; }
+    .modal {
+      width: 100%; max-width: 560px; max-height: 90vh; overflow: auto;
+      background: var(--surface); border-radius: 20px; padding: 20px; border: 1px solid var(--line);
+    }
+    .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 12px 0; }
+    .form-grid .full { grid-column: 1 / -1; }
+    label { display: block; font-size: 12px; color: var(--ink3); margin-bottom: 4px; }
+    .form-grid input, .form-grid select, .form-grid textarea { width: 100%; }
+    .toast {
+      position: fixed; bottom: 20px; right: 20px; background: var(--action-bg); color: var(--action-fg);
+      padding: 10px 16px; border-radius: 12px; font-size: 13px; display: none; z-index: 90;
+    }
+    .hidden { display: none !important; }
+    @media (max-width: 720px) {
+      .hide-sm { display: none; }
+      .form-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div id="authView" class="wrap hidden">
+    <div class="card auth-box">
+      <h2 style="margin:0 0 6px;font-size:19px;">渡物 · Web 控制台</h2>
+      <p style="margin:0 0 16px;font-size:13px;color:var(--ink3);">
+        输入你的自托管 API Token（<code>DUWU_API_TOKEN</code>）以管理个人物品档案。Token 仅保存在当前浏览器本地。
+      </p>
+      <input id="tokenInput" type="password" placeholder="输入 API Token" style="width:100%;margin-bottom:12px;" />
+      <button class="btn primary" style="width:100%;" onclick="saveTokenAndLoad()">连接并进入</button>
+      <p id="authErr" style="color:var(--crimson);font-size:12.5px;margin:10px 0 0;"></p>
+    </div>
+  </div>
+
+  <div id="appView" class="wrap hidden">
+    <header>
+      <div class="brand">
+        <h1 ondblclick="toggleHiddenView()" style="user-select:none;">渡物 · Duwu</h1>
+        <p id="serverMeta">自托管个人资产与物品志 · 桌面整理台</p>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <div class="tabs">
+          <button class="tab active" data-tab="items" onclick="switchTab('items')">物品</button>
+          <button class="tab" data-tab="spaces" onclick="switchTab('spaces')">空间</button>
+          <button class="tab" data-tab="wishes" onclick="switchTab('wishes')">心愿单</button>
+          <button class="tab" data-tab="tools" onclick="switchTab('tools')">备份与维护</button>
+        </div>
+        <button class="btn" onclick="loadSnapshot()">刷新</button>
+        <button class="btn" onclick="logout()">退出</button>
+      </div>
+    </header>
+
+    <div id="hiddenBanner" class="card hidden" style="margin:14px 0 0;display:flex;justify-content:space-between;align-items:center;padding:12px 16px;">
+      <div>
+        <strong>隐藏物件视图</strong>
+        <span class="sub" style="margin-left:8px;">仅显示已隐藏的物品，主页/空间/统计与默认导出均不含此处内容</span>
+      </div>
+      <button class="btn" onclick="toggleHiddenView()">返回主页视图</button>
+    </div>
+
+    <div class="stats-grid" id="statsStrip"></div>
+
+    <section id="tab-items" class="card">
+      <div class="toolbar">
+        <input id="q" placeholder="搜索名称 / 品牌 / 房间 / 序列号 / 渠道 / 备注..." style="flex:1;min-width:220px;" oninput="renderItems()" />
+        <select id="statusFilter" onchange="renderItems()">
+          <option value="inuse">在役（在用+闲置）</option>
+          <option value="active">仅在用</option>
+          <option value="idle">仅闲置</option>
+          <option value="retired">已退役</option>
+          <option value="all">全部状态</option>
+        </select>
+        <select id="catFilter" onchange="renderItems()"></select>
+        <select id="sortBy" onchange="renderItems()">
+          <option value="newest">最新购入</option>
+          <option value="priceDesc">投入最高</option>
+          <option value="dailyDesc">日均最高</option>
+          <option value="dailyAsc">日均最低</option>
+        </select>
+      </div>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>物品</th>
+              <th>位置</th>
+              <th class="hide-sm">购入 / 渠道</th>
+              <th class="hide-sm">保修 / 序列号</th>
+              <th>净投入</th>
+              <th>日均</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="itemsBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="tab-spaces" class="hidden">
+      <div class="grid2" id="spacesGrid"></div>
+    </section>
+
+    <section id="tab-wishes" class="hidden">
+      <div class="card" style="margin-bottom:14px;">
+        <h3 style="margin:0 0 12px;font-size:15px;">冷静期心愿单</h3>
+        <div id="wishesList"></div>
+      </div>
+      <div class="card">
+        <h3 style="margin:0 0 12px;font-size:15px;">历史心愿归档（已拔草 / 已入手）</h3>
+        <div id="archivedWishesList"></div>
+      </div>
+    </section>
+
+    <section id="tab-tools" class="hidden">
+      <div class="grid2">
+        <div class="card">
+          <h3 style="margin:0 0 6px;font-size:15px;">数据导出</h3>
+          <p class="sub" style="margin-bottom:14px;">100% 数据主权，随时带走你的全部资产记录与原图。</p>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn primary" onclick="downloadFile('/api/v1/backup/export-zip', 'duwu-backup.zip')">下载完整备份 (.zip 含图片)</button>
+            <button class="btn" onclick="downloadFile('/api/v1/backup/export-csv', 'duwu-items.csv')">导出表格 (.csv)</button>
+            <button class="btn" onclick="downloadFile('/api/v1/backup/export', 'duwu-snapshot.json')">导出 JSON</button>
+          </div>
+        </div>
+        <div class="card">
+          <h3 style="margin:0 0 6px;font-size:15px;">导入恢复</h3>
+          <p class="sub" style="margin-bottom:14px;">支持导入 <code>.json</code> 快照或 <code>.zip</code> 完整备份包（自动合并更新）。</p>
+          <input id="importFile" type="file" accept=".json,.zip" style="margin-bottom:10px;width:100%;" />
+          <button class="btn" onclick="importBackupFile()">上传并恢复</button>
+        </div>
+        <div class="card">
+          <h3 style="margin:0 0 6px;font-size:15px;">存储洁癖 · 清理孤儿图片</h3>
+          <p class="sub" style="margin-bottom:14px;">扫描 <code>uploads/</code> 目录，清理未被任何物品封面、凭证或心愿单引用的冗余图片文件。</p>
+          <button class="btn danger" onclick="cleanupUploads()">立即扫描并清理</button>
+          <p id="cleanupResult" class="sub" style="margin-top:10px;"></p>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div id="editModal" class="modal-bg" onclick="if(event.target===this)closeModal()">
+    <div class="modal">
+      <h3 style="margin:0 0 4px;font-size:17px;">快速整理物品</h3>
+      <p class="sub" style="margin:0 0 10px;">支持在电脑端批量补全序列号、位置、保修与备注。</p>
+      <div class="form-grid">
+        <div class="full"><label>名称</label><input id="eName" /></div>
+        <div><label>品牌</label><input id="eBrand" /></div>
+        <div><label>分类</label><input id="eCategory" /></div>
+        <div><label>购入价 (¥)</label><input id="ePrice" type="number" step="0.01" /></div>
+        <div><label>购入日期</label><input id="eDate" type="date" /></div>
+        <div><label>状态</label>
+          <select id="eStatus">
+            <option value="active">在用</option>
+            <option value="idle">闲置</option>
+            <option value="retired">已退役</option>
+          </select>
+        </div>
+        <div><label>购入渠道</label><input id="eChannel" /></div>
+        <div><label>房间</label><input id="eRoom" /></div>
+        <div><label>具体位置 / 容器</label><input id="eContainer" /></div>
+        <div><label>保修截止 (YYYY-MM-DD)</label><input id="eWarranty" placeholder="如 2027-05-01" /></div>
+        <div><label>序列号 / SN</label><input id="eSerial" /></div>
+        <div><label>保养周期 (天, 0=关闭)</label><input id="eMaintDays" type="number" min="0" /></div>
+        <div><label>上次保养日期</label><input id="eMaintDate" type="date" /></div>
+        <div class="full">
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;color:var(--ink);">
+            <input id="eHidden" type="checkbox" style="width:auto;" />
+            隐藏此物品（不在主页、空间、统计与分享中展示）
+          </label>
+        </div>
+        <div class="full"><label>备注</label><textarea id="eNote" rows="3"></textarea></div>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
+        <button class="btn" onclick="closeModal()">取消</button>
+        <button class="btn primary" onclick="saveItemEdit()">保存修改</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    let snapshot = { items: [], wishes: [], archivedWishes: [], savedAmount: 0, resistedCount: 0 };
+    let editingItem = null;
+    let viewingHidden = false;
+
+    const getToken = () => localStorage.getItem('duwu_web_token') || '';
+    const authHeaders = (json = false) => {
+      const h = {};
+      if (json) h['Content-Type'] = 'application/json';
+      const t = getToken();
+      if (t) h['Authorization'] = 'Bearer ' + t;
+      return h;
+    };
+    const toast = (msg) => {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.style.display = 'block';
+      clearTimeout(window._tt);
+      window._tt = setTimeout(() => el.style.display = 'none', 2600);
+    };
+    const money = (n, d = 0) => '¥' + Number(n || 0).toLocaleString('zh-CN', { minimumFractionDigits: d, maximumFractionDigits: d });
+    const esc = (s) => String(s || '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+
+    function extrasTotal(it) { return (it.extras || []).reduce((s, e) => s + Number(e.amount || 0), 0); }
+    function netCost(it) { return Math.max(0, Number(it.price || 0) + extrasTotal(it) - Number(it.recovered || 0)); }
+    function heldDays(it) {
+      const start = new Date((it.purchaseDate || new Date().toISOString().slice(0,10)) + 'T00:00:00');
+      const end = (it.status === 'retired' && it.retiredDate) ? new Date(it.retiredDate + 'T00:00:00') : new Date();
+      return Math.max(1, Math.floor((end - start) / 86400000));
+    }
+    function dailyCost(it) { return netCost(it) / heldDays(it); }
+
+    function imgSrc(url) {
+      if (!url) return '';
+      const t = getToken();
+      if (url.startsWith('/uploads/') && t) return url + '?token=' + encodeURIComponent(t);
+      return url;
+    }
+
+    async function loadSnapshot() {
+      try {
+        const res = await fetch('/api/v1/snapshot', { headers: authHeaders() });
+        if (res.status === 401) {
+          document.getElementById('authView').classList.remove('hidden');
+          document.getElementById('appView').classList.add('hidden');
+          return false;
+        }
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        snapshot = await res.json();
+        document.getElementById('authView').classList.add('hidden');
+        document.getElementById('appView').classList.remove('hidden');
+        renderAll();
+        return true;
+      } catch (e) {
+        toast('加载失败: ' + e.message);
+        return false;
+      }
+    }
+
+    async function saveTokenAndLoad() {
+      const t = document.getElementById('tokenInput').value.trim();
+      localStorage.setItem('duwu_web_token', t);
+      document.getElementById('authErr').textContent = '';
+      const ok = await loadSnapshot();
+      if (!ok) document.getElementById('authErr').textContent = '鉴权失败，请检查 DUWU_API_TOKEN';
+    }
+
+    function logout() {
+      localStorage.removeItem('duwu_web_token');
+      location.reload();
+    }
+
+    function switchTab(name) {
+      document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+      ['items', 'spaces', 'wishes', 'tools'].forEach(t => {
+        document.getElementById('tab-' + t).classList.toggle('hidden', t !== name);
+      });
+    }
+
+    function toggleHiddenView() {
+      viewingHidden = !viewingHidden;
+      const banner = document.getElementById('hiddenBanner');
+      banner.classList.toggle('hidden', !viewingHidden);
+      banner.style.display = viewingHidden ? 'flex' : 'none';
+      if (viewingHidden) switchTab('items');
+      renderAll();
+    }
+
+    function scopedItems() {
+      return (snapshot.items || []).filter(i => viewingHidden ? Boolean(i.hidden) : !i.hidden);
+    }
+
+    function renderAll() {
+      const items = scopedItems();
+      const inUse = items.filter(i => i.status !== 'retired');
+      const totalVal = inUse.reduce((s, i) => s + Number(i.price || 0) + extrasTotal(i), 0);
+      const totalDaily = inUse.reduce((s, i) => s + dailyCost(i), 0);
+      const recovered = items.reduce((s, i) => s + Number(i.recovered || 0), 0);
+      const idleCnt = items.filter(i => i.status === 'idle').length;
+
+      document.getElementById('statsStrip').innerHTML = `
+        <div class="card"><div class="stat-label">${viewingHidden ? '隐藏在役总资产' : '在役总资产'}（${inUse.length} 件）</div><div class="stat-val">${money(totalVal)}</div></div>
+        <div class="card"><div class="stat-label">综合日均 / 月均</div><div class="stat-val">${money(totalDaily, 1)}<span style="font-size:13px;color:var(--ink3);font-weight:400;"> /天</span></div></div>
+        <div class="card"><div class="stat-label">退役累计回血</div><div class="stat-val sage">${money(recovered)}</div></div>
+        <div class="card"><div class="stat-label">理性省下（${snapshot.resistedCount || 0} 件） · 闲置 ${idleCnt}</div><div class="stat-val ochre">${money(snapshot.savedAmount || 0)}</div></div>
+      `;
+
+      const cats = Array.from(new Set(items.map(i => i.category).filter(Boolean)));
+      const catSel = document.getElementById('catFilter');
+      const curCat = catSel.value;
+      catSel.innerHTML = '<option value="">全部分类</option>' + cats.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
+      if (cats.includes(curCat)) catSel.value = curCat;
+
+      renderItems();
+      renderSpaces();
+      renderWishes();
+    }
+
+    function renderItems() {
+      const q = (document.getElementById('q').value || '').trim().toLowerCase();
+      const sf = document.getElementById('statusFilter').value;
+      const cf = document.getElementById('catFilter').value;
+      const sort = document.getElementById('sortBy').value;
+
+      let list = scopedItems().filter(it => {
+        if (sf === 'inuse' && it.status === 'retired') return false;
+        if (sf === 'active' && it.status !== 'active') return false;
+        if (sf === 'idle' && it.status !== 'idle') return false;
+        if (sf === 'retired' && it.status !== 'retired') return false;
+        if (cf && it.category !== cf) return false;
+        if (q) {
+          const hay = [it.name, it.brand, it.category, it.room, it.container, it.channel, it.serialNumber, it.note, ...(it.extras||[]).map(e=>e.name)].join(' ').toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+      list.sort((a, b) => {
+        if (sort === 'priceDesc') return (b.price + extrasTotal(b)) - (a.price + extrasTotal(a));
+        if (sort === 'dailyDesc') return dailyCost(b) - dailyCost(a);
+        if (sort === 'dailyAsc') return dailyCost(a) - dailyCost(b);
+        return (b.purchaseDate || '').localeCompare(a.purchaseDate || '');
+      });
+
+      const tbody = document.getElementById('itemsBody');
+      if (!list.length) {
+        tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--ink3);padding:32px;">暂无符合条件的物品</td></tr>';
+        return;
+      }
+      tbody.innerHTML = list.map(it => {
+        const statusLabel = it.status === 'idle' ? '<span class="pill idle">闲置</span>' : it.status === 'retired' ? '<span class="pill retired">退役</span>' : '';
+        const img = it.imageUrl && it.imageUrl.startsWith('/uploads/') ? `<img class="thumb" src="${esc(imgSrc(it.imageUrl))}" />` : `<div class="thumb"></div>`;
+        return `<tr>
+          <td>
+            <div class="item-cell">
+              ${img}
+              <div>
+                <div><strong>${esc(it.name)}</strong> ${statusLabel}</div>
+                <div class="sub">${esc(it.brand || '—')} · ${esc(it.category)} · 陪伴 ${heldDays(it)} 天</div>
+              </div>
+            </div>
+          </td>
+          <td>${esc(it.room)}<div class="sub">${esc(it.container || '默认')}</div></td>
+          <td class="hide-sm">${esc(it.purchaseDate)}<div class="sub">${esc(it.channel || '—')}</div></td>
+          <td class="hide-sm">${esc(it.warrantyEnd || '—')}<div class="sub">${esc(it.serialNumber || '—')}</div></td>
+          <td class="num">${money(netCost(it))}</td>
+          <td class="num">${money(dailyCost(it), 1)}/天</td>
+          <td><button class="btn" onclick='openEdit(${JSON.stringify(it.id)})'>编辑</button></td>
+        </tr>`;
+      }).join('');
+    }
+
+    function renderSpaces() {
+      const inUse = (snapshot.items || []).filter(i => !i.hidden && i.status !== 'retired');
+      const byRoom = {};
+      for (const it of inUse) {
+        const r = it.room || '未分类';
+        (byRoom[r] = byRoom[r] || []).push(it);
+      }
+      const grid = document.getElementById('spacesGrid');
+      const rooms = Object.entries(byRoom).sort((a,b) => b[1].length - a[1].length);
+      if (!rooms.length) {
+        grid.innerHTML = '<div class="card"><span class="sub">暂无空间记录</span></div>';
+        return;
+      }
+      grid.innerHTML = rooms.map(([room, list]) => {
+        const total = list.reduce((s, i) => s + Number(i.price||0) + extrasTotal(i), 0);
+        const containers = Array.from(new Set(list.map(i => i.container || '默认')));
+        return `<div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong>${esc(room)}</strong>
+            <button class="btn" onclick='renameRoom(${JSON.stringify(room)})'>重命名</button>
+          </div>
+          <div class="sub" style="margin:6px 0 10px;">${list.length} 件物品 · ${containers.length} 处位置 · 总值 ${money(total)}</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">${containers.map(c => `<span class="pill">${esc(c)}</span>`).join('')}</div>
+        </div>`;
+      }).join('');
+    }
+
+    async function renameRoom(oldRoom) {
+      const newRoom = prompt(`将房间「${oldRoom}」重命名为：`, oldRoom);
+      if (!newRoom || newRoom.trim() === oldRoom) return;
+      const res = await fetch('/api/v1/spaces/rename', {
+        method: 'POST',
+        headers: authHeaders(true),
+        body: JSON.stringify({ oldRoom, newRoom: newRoom.trim() })
+      });
+      if (res.ok) { toast('空间已更新'); loadSnapshot(); } else { toast('更新失败'); }
+    }
+
+    function renderWishes() {
+      const renderList = (arr, elId, emptyMsg) => {
+        const el = document.getElementById(elId);
+        if (!arr || !arr.length) { el.innerHTML = `<p class="sub">${emptyMsg}</p>`; return; }
+        el.innerHTML = arr.map(w => `
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid var(--line);">
+            <div>
+              <strong>${esc(w.name)}</strong>
+              <span class="pill ${w.status==='abandoned'?'sage':''}">${w.status==='waiting'?'冷静中':w.status==='abandoned'?'已拔草省下':'已入手'}</span>
+              <div class="sub">${esc(w.brand||'')} · ${esc(w.category)} · ${esc(w.createdDate)} · ${esc(w.reason||'')}</div>
+            </div>
+            <div class="num"><strong>${money(w.price)}</strong></div>
+          </div>
+        `).join('');
+      };
+      renderList(snapshot.wishes, 'wishesList', '心愿单为空');
+      renderList(snapshot.archivedWishes, 'archivedWishesList', '暂无历史心愿记录');
+    }
+
+    function openEdit(id) {
+      editingItem = (snapshot.items || []).find(i => i.id === id);
+      if (!editingItem) return;
+      document.getElementById('eName').value = editingItem.name || '';
+      document.getElementById('eBrand').value = editingItem.brand || '';
+      document.getElementById('eCategory').value = editingItem.category || '';
+      document.getElementById('ePrice').value = editingItem.price || 0;
+      document.getElementById('eDate').value = editingItem.purchaseDate || '';
+      document.getElementById('eStatus').value = editingItem.status || 'active';
+      document.getElementById('eChannel').value = editingItem.channel || '';
+      document.getElementById('eRoom').value = editingItem.room || '';
+      document.getElementById('eContainer').value = editingItem.container || '';
+      document.getElementById('eWarranty').value = editingItem.warrantyEnd || '';
+      document.getElementById('eSerial').value = editingItem.serialNumber || '';
+      document.getElementById('eMaintDays').value = editingItem.maintenanceDays || 0;
+      document.getElementById('eMaintDate').value = editingItem.lastMaintainedDate || '';
+      document.getElementById('eHidden').checked = Boolean(editingItem.hidden);
+      document.getElementById('eNote').value = editingItem.note || '';
+      document.getElementById('editModal').classList.add('open');
+    }
+
+    function closeModal() { document.getElementById('editModal').classList.remove('open'); }
+
+    async function saveItemEdit() {
+      if (!editingItem) return;
+      const updated = {
+        ...editingItem,
+        name: document.getElementById('eName').value.trim(),
+        brand: document.getElementById('eBrand').value.trim(),
+        category: document.getElementById('eCategory').value.trim() || '数码',
+        price: Number(document.getElementById('ePrice').value || 0),
+        purchaseDate: document.getElementById('eDate').value,
+        status: document.getElementById('eStatus').value,
+        channel: document.getElementById('eChannel').value.trim(),
+        room: document.getElementById('eRoom').value.trim() || '未分类',
+        container: document.getElementById('eContainer').value.trim(),
+        warrantyEnd: document.getElementById('eWarranty').value.trim(),
+        serialNumber: document.getElementById('eSerial').value.trim(),
+        maintenanceDays: parseInt(document.getElementById('eMaintDays').value || '0', 10) || 0,
+        lastMaintainedDate: document.getElementById('eMaintDate').value.trim(),
+        hidden: document.getElementById('eHidden').checked,
+        note: document.getElementById('eNote').value.trim()
+      };
+      const res = await fetch('/api/v1/items/' + encodeURIComponent(updated.id), {
+        method: 'PUT',
+        headers: authHeaders(true),
+        body: JSON.stringify(updated)
+      });
+      if (!res.ok) { toast('保存失败'); return; }
+      closeModal();
+      toast('已保存修改');
+      await loadSnapshot();
+    }
+
+    async function downloadFile(url, filename) {
+      try {
+        const res = await fetch(url, { headers: authHeaders() });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const blob = await res.blob();
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = filename;
+        a.click();
+        URL.revokeObjectURL(a.href);
+      } catch (e) { toast('下载失败: ' + e.message); }
+    }
+
+    async function importBackupFile() {
+      const f = document.getElementById('importFile').files[0];
+      if (!f) { toast('请先选择备份文件'); return; }
+      try {
+        let res;
+        if (f.name.toLowerCase().endsWith('.zip')) {
+          const fd = new FormData();
+          fd.append('file', f);
+          res = await fetch('/api/v1/backup/import-zip', { method: 'POST', headers: authHeaders(), body: fd });
+        } else {
+          const text = await f.text();
+          res = await fetch('/api/v1/backup/import', { method: 'POST', headers: authHeaders(true), body: text });
+        }
+        if (!res.ok) throw new Error(await res.text());
+        toast('备份已成功恢复');
+        await loadSnapshot();
+      } catch (e) { toast('导入失败: ' + e.message); }
+    }
+
+    async function cleanupUploads() {
+      if (!confirm('确认扫描并删除未被任何物品或心愿单引用的孤儿图片文件？')) return;
+      const res = await fetch('/api/v1/maintenance/cleanup-uploads', { method: 'POST', headers: authHeaders() });
+      if (!res.ok) { toast('清理失败'); return; }
+      const data = await res.json();
+      const kb = Math.round((data.freedBytes || 0) / 1024);
+      document.getElementById('cleanupResult').textContent =
+        `已清理 ${data.deletedCount} 个孤儿文件，释放 ${kb} KB，当前保留 ${data.remainingCount} 个有效图片。`;
+      toast(`已清理 ${data.deletedCount} 个文件`);
+    }
+
+    loadSnapshot();
+  </script>
+</body>
+</html>

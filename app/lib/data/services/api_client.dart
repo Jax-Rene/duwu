@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
@@ -205,6 +206,9 @@ class ParsedLinkItem {
     required this.platform,
     required this.reason,
     required this.sourceUrl,
+    this.room = '书房',
+    this.container = '',
+    this.imageUrl = '',
     this.stickerUrl = '',
     this.warning = '',
   });
@@ -216,10 +220,14 @@ class ParsedLinkItem {
   final String platform;
   final String reason;
   final String sourceUrl;
+  final String room;
+  final String container;
+  final String imageUrl;
   final String stickerUrl;
   final String warning;
 
   factory ParsedLinkItem.fromJson(Map<String, dynamic> json) {
+    final room = (json['room'] as String? ?? '').trim();
     return ParsedLinkItem(
       name: json['name'] as String? ?? '',
       brand: json['brand'] as String? ?? '自选',
@@ -228,8 +236,64 @@ class ParsedLinkItem {
       platform: json['platform'] as String? ?? '其他',
       reason: json['reason'] as String? ?? '',
       sourceUrl: json['sourceUrl'] as String? ?? '',
+      room: room.isEmpty ? '书房' : room,
+      container: json['container'] as String? ?? '',
+      imageUrl: json['imageUrl'] as String? ?? '',
       stickerUrl: json['stickerUrl'] as String? ?? '',
       warning: json['warning'] as String? ?? '',
+    );
+  }
+}
+
+class ResaleCopyResult {
+  const ResaleCopyResult({
+    required this.title,
+    required this.body,
+    required this.highlights,
+    required this.suggestedMin,
+    required this.suggestedMax,
+    required this.suggestedReason,
+    this.visionModel = '',
+  });
+
+  final String title;
+  final String body;
+  final List<String> highlights;
+  final double suggestedMin;
+  final double suggestedMax;
+  final String suggestedReason;
+  final String visionModel;
+
+  factory ResaleCopyResult.fromJson(Map<String, dynamic> json) {
+    final rawHl = json['highlights'] as List<dynamic>? ?? const [];
+    return ResaleCopyResult(
+      title: json['title'] as String? ?? '',
+      body: json['body'] as String? ?? '',
+      highlights: rawHl.whereType<String>().toList(),
+      suggestedMin: (json['suggestedMin'] as num?)?.toDouble() ?? 0,
+      suggestedMax: (json['suggestedMax'] as num?)?.toDouble() ?? 0,
+      suggestedReason: json['suggestedReason'] as String? ?? '',
+      visionModel: json['visionModel'] as String? ?? '',
+    );
+  }
+}
+
+class CleanupUploadsResult {
+  const CleanupUploadsResult({
+    required this.deletedCount,
+    required this.freedBytes,
+    required this.remainingCount,
+  });
+
+  final int deletedCount;
+  final int freedBytes;
+  final int remainingCount;
+
+  factory CleanupUploadsResult.fromJson(Map<String, dynamic> json) {
+    return CleanupUploadsResult(
+      deletedCount: (json['deletedCount'] as num?)?.toInt() ?? 0,
+      freedBytes: (json['freedBytes'] as num?)?.toInt() ?? 0,
+      remainingCount: (json['remainingCount'] as num?)?.toInt() ?? 0,
     );
   }
 }
@@ -290,6 +354,71 @@ class ApiClient {
     return AssetItem.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
   }
 
+  Future<AssetItem> updateExtra(ServerConfig cfg, String itemId, ItemExtra extra) async {
+    final res = await _client
+        .put(
+          Uri.parse('${cfg.normalizedBaseUrl}/api/v1/items/$itemId/extras/${extra.id}'),
+          headers: _headers(cfg),
+          body: jsonEncode(extra.toJson()),
+        )
+        .timeout(_timeout);
+    _ensureOk(res);
+    return AssetItem.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
+  }
+
+  Future<AssetItem> deleteExtra(ServerConfig cfg, String itemId, String extraId) async {
+    final res = await _client
+        .delete(
+          Uri.parse('${cfg.normalizedBaseUrl}/api/v1/items/$itemId/extras/$extraId'),
+          headers: _headers(cfg, jsonBody: false),
+        )
+        .timeout(_timeout);
+    _ensureOk(res);
+    return AssetItem.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
+  }
+
+  Future<void> renameSpace(
+    ServerConfig cfg, {
+    required String oldRoom,
+    required String newRoom,
+    String oldContainer = '',
+    String newContainer = '',
+  }) async {
+    final res = await _client
+        .post(
+          Uri.parse('${cfg.normalizedBaseUrl}/api/v1/spaces/rename'),
+          headers: _headers(cfg),
+          body: jsonEncode({
+            'oldRoom': oldRoom,
+            'newRoom': newRoom,
+            'oldContainer': oldContainer,
+            'newContainer': newContainer,
+          }),
+        )
+        .timeout(_timeout);
+    _ensureOk(res);
+  }
+
+  Future<void> moveItems(
+    ServerConfig cfg, {
+    required List<String> itemIds,
+    required String room,
+    required String container,
+  }) async {
+    final res = await _client
+        .post(
+          Uri.parse('${cfg.normalizedBaseUrl}/api/v1/spaces/move'),
+          headers: _headers(cfg),
+          body: jsonEncode({
+            'itemIds': itemIds,
+            'room': room,
+            'container': container,
+          }),
+        )
+        .timeout(_timeout);
+    _ensureOk(res);
+  }
+
   Future<AssetItem> retireItem(
     ServerConfig cfg,
     String itemId, {
@@ -342,6 +471,18 @@ class ApiClient {
           Uri.parse('${cfg.normalizedBaseUrl}/api/v1/wishes/$wishId/status'),
           headers: _headers(cfg),
           body: jsonEncode({'status': status.value}),
+        )
+        .timeout(_timeout);
+    if (res.statusCode != 204 && res.statusCode != 404) {
+      _ensureOk(res);
+    }
+  }
+
+  Future<void> deleteWish(ServerConfig cfg, String wishId) async {
+    final res = await _client
+        .delete(
+          Uri.parse('${cfg.normalizedBaseUrl}/api/v1/wishes/$wishId'),
+          headers: _headers(cfg, jsonBody: false),
         )
         .timeout(_timeout);
     if (res.statusCode != 204 && res.statusCode != 404) {
@@ -487,6 +628,75 @@ class ApiClient {
         .timeout(const Duration(seconds: 15));
     _ensureOk(res);
     return DuwuSnapshot.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
+  }
+
+  Future<ResaleCopyResult> generateResaleCopy(
+    ServerConfig cfg,
+    AssetItem item, {
+    String platform = '闲鱼',
+    String condition = '95新，功能完好',
+  }) async {
+    final res = await _client
+        .post(
+          Uri.parse('${cfg.normalizedBaseUrl}/api/v1/ai/resale-copy'),
+          headers: _headers(cfg),
+          body: jsonEncode({
+            'name': item.name,
+            'brand': item.brand,
+            'category': item.category,
+            'price': item.price,
+            'purchaseDate': item.purchaseDate,
+            'heldDays': item.heldDays(),
+            'channel': item.channel,
+            'note': item.note,
+            'warrantyEnd': item.warrantyEnd,
+            'platform': platform,
+            'condition': condition,
+            'extras': item.extras
+                .map((e) => {'name': e.name, 'amount': e.amount})
+                .toList(),
+          }),
+        )
+        .timeout(const Duration(seconds: 45));
+    _ensureOk(res);
+    return ResaleCopyResult.fromJson(
+      jsonDecode(res.body) as Map<String, dynamic>,
+    );
+  }
+
+  Future<Uint8List> downloadBackupZip(ServerConfig cfg) async {
+    final res = await _client
+        .get(
+          Uri.parse('${cfg.normalizedBaseUrl}/api/v1/backup/export-zip'),
+          headers: _headers(cfg, jsonBody: false),
+        )
+        .timeout(const Duration(seconds: 60));
+    _ensureOk(res);
+    return res.bodyBytes;
+  }
+
+  Future<Uint8List> downloadExportCsv(ServerConfig cfg) async {
+    final res = await _client
+        .get(
+          Uri.parse('${cfg.normalizedBaseUrl}/api/v1/backup/export-csv'),
+          headers: _headers(cfg, jsonBody: false),
+        )
+        .timeout(const Duration(seconds: 20));
+    _ensureOk(res);
+    return res.bodyBytes;
+  }
+
+  Future<CleanupUploadsResult> cleanupOrphanUploads(ServerConfig cfg) async {
+    final res = await _client
+        .post(
+          Uri.parse('${cfg.normalizedBaseUrl}/api/v1/maintenance/cleanup-uploads'),
+          headers: _headers(cfg, jsonBody: false),
+        )
+        .timeout(const Duration(seconds: 25));
+    _ensureOk(res);
+    return CleanupUploadsResult.fromJson(
+      jsonDecode(res.body) as Map<String, dynamic>,
+    );
   }
 
   void _ensureOk(http.Response res) {

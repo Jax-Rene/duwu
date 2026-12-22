@@ -1,5 +1,6 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../../domain/models/item.dart';
 import '../../core/formatters.dart';
@@ -8,7 +9,9 @@ import '../../core/widgets.dart';
 import '../app_view_model.dart';
 import '../settings/settings_page.dart';
 import '../share/share_poster_page.dart';
+import 'hidden_items_page.dart';
 import 'item_detail_page.dart';
+import 'order_import_page.dart';
 
 class ItemsPage extends StatefulWidget {
   const ItemsPage({super.key, required this.vm});
@@ -99,11 +102,18 @@ class _ItemsPageState extends State<ItemsPage> {
                           ] else ...[
                             const Spacer(),
                             GestureDetector(
-                              onTap: () => Navigator.of(context).push(
-                                CupertinoPageRoute(
-                                  builder: (_) => SettingsPage(vm: vm),
-                                ),
-                              ),
+                              onTap: () {
+                                if (vm.serverConfig.isConfigured &&
+                                    (vm.pendingSyncCount > 0 || vm.lastSyncError != null)) {
+                                  vm.syncNow();
+                                } else {
+                                  Navigator.of(context).push(
+                                    CupertinoPageRoute(
+                                      builder: (_) => SettingsPage(vm: vm),
+                                    ),
+                                  );
+                                }
+                              },
                               behavior: HitTestBehavior.opaque,
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
@@ -116,7 +126,9 @@ class _ItemsPageState extends State<ItemsPage> {
                                           ? c.ochre
                                           : (vm.lastSyncError != null
                                               ? c.crimson
-                                              : c.sage),
+                                              : (vm.pendingSyncCount > 0
+                                                  ? c.ochre
+                                                  : c.sage)),
                                       shape: BoxShape.circle,
                                     ),
                                   ),
@@ -124,14 +136,19 @@ class _ItemsPageState extends State<ItemsPage> {
                                   Text(
                                     !vm.serverConfig.isConfigured
                                         ? '未连服务器 · 点击绑定'
-                                        : (vm.lastSyncError != null
-                                            ? '同步异常'
-                                            : '云端已同步'),
+                                        : (vm.pendingSyncCount > 0
+                                            ? '待同步 ${vm.pendingSyncCount} 条 · 点击重试'
+                                            : (vm.lastSyncError != null
+                                                ? '同步异常 · 点击重试'
+                                                : '云端已同步')),
                                     style: TextStyle(
                                       fontSize: 12,
-                                      color: !vm.serverConfig.isConfigured
+                                      color: (!vm.serverConfig.isConfigured ||
+                                              vm.pendingSyncCount > 0)
                                           ? c.ochre
-                                          : c.inkTertiary,
+                                          : (vm.lastSyncError != null
+                                              ? c.crimson
+                                              : c.inkTertiary),
                                     ),
                                   ),
                                 ],
@@ -202,10 +219,10 @@ class _ItemsPageState extends State<ItemsPage> {
                   child: ListView.separated(
                     padding: const EdgeInsets.symmetric(horizontal: 20),
                     scrollDirection: Axis.horizontal,
-                    itemCount: kCategories.length,
+                    itemCount: vm.allCategoryTabs.length,
                     separatorBuilder: (_, _) => const SizedBox(width: 22),
                     itemBuilder: (context, idx) {
-                      final cat = kCategories[idx];
+                      final cat = vm.allCategoryTabs[idx];
                       final selected = vm.category == cat;
                       return GestureDetector(
                         onTap: () => vm.setCategory(cat),
@@ -321,23 +338,46 @@ class _ItemsPageState extends State<ItemsPage> {
   Widget _buildTopBar(DuwuColors c, AppViewModel vm) {
     return Row(
       children: [
-        Text(
-          '渡物',
-          style: TextStyle(
-            fontSize: 22,
-            fontWeight: FontWeight.w600,
-            letterSpacing: -0.4,
-            color: c.ink,
+        GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onLongPress: () {
+            HapticFeedback.mediumImpact();
+            Navigator.of(context).push(
+              CupertinoPageRoute(
+                builder: (_) => HiddenItemsPage(vm: vm),
+              ),
+            );
+          },
+          child: Text(
+            '渡物',
+            style: TextStyle(
+              fontSize: 22,
+              fontWeight: FontWeight.w600,
+              letterSpacing: -0.4,
+              color: c.ink,
+            ),
           ),
         ),
         const Spacer(),
         IconButton(
+          icon: Icon(Icons.shopping_bag_outlined, size: 20, color: c.inkSecondary),
+          visualDensity: VisualDensity.compact,
+          onPressed: () => Navigator.of(context).push(
+            CupertinoPageRoute(
+              builder: (_) => OrderImportPage(vm: vm),
+            ),
+          ),
+          tooltip: '电商平台导入',
+        ),
+        IconButton(
           icon: Icon(Icons.search_rounded, size: 21, color: c.inkSecondary),
+          visualDensity: VisualDensity.compact,
           onPressed: () => setState(() => _searching = true),
           tooltip: '搜索',
         ),
         IconButton(
           icon: Icon(Icons.ios_share_rounded, size: 19, color: c.inkSecondary),
+          visualDensity: VisualDensity.compact,
           onPressed: () => Navigator.of(context).push(
             CupertinoPageRoute(
               builder: (_) => SharePosterPage(vm: vm),
@@ -353,11 +393,13 @@ class _ItemsPageState extends State<ItemsPage> {
             size: 20,
             color: c.inkSecondary,
           ),
+          visualDensity: VisualDensity.compact,
           onPressed: vm.toggleLayout,
           tooltip: '切换视图',
         ),
         IconButton(
           icon: Icon(Icons.tune_rounded, size: 20, color: c.inkSecondary),
+          visualDensity: VisualDensity.compact,
           onPressed: () => _showSortSheet(context, vm),
           tooltip: '排序与设置',
         ),
@@ -386,7 +428,7 @@ class _ItemsPageState extends State<ItemsPage> {
                     autofocus: true,
                     style: TextStyle(fontSize: 13.5, color: c.ink),
                     decoration: InputDecoration(
-                      hintText: '搜索物品、品牌或房间',
+                      hintText: '搜名称、品牌、房间、渠道、序列号或备注',
                       hintStyle: TextStyle(fontSize: 13.5, color: c.inkTertiary),
                       border: InputBorder.none,
                       isDense: true,

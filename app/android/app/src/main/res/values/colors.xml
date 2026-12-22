@@ -2,4 +2,11 @@
 <resources>
     <color name="ic_launcher_background">#F3F0EA</color>
     <color name="splash_bg">#F3F0EA</color>
+    <color name="widget_surface">#FBF9F4</color>
+    <color name="widget_stroke">#1A1B1A17</color>
+    <color name="widget_ink">#1B1A17</color>
+    <color name="widget_ink_secondary">#5A554E</color>
+    <color name="widget_ink_tertiary">#8C867C</color>
+    <color name="widget_btn_bg">#1B1A17</color>
+    <color name="widget_btn_fg">#FAF8F4</color>
 </resources>

@@ -29,9 +29,13 @@ CREATE TABLE IF NOT EXISTS items (
 	channel TEXT NOT NULL DEFAULT '',
 	note TEXT NOT NULL DEFAULT '',
 	image_url TEXT NOT NULL DEFAULT '',
+	receipt_urls TEXT NOT NULL DEFAULT '[]',
+	maintenance_days INTEGER NOT NULL DEFAULT 0,
+	last_maintained_date TEXT NOT NULL DEFAULT '',
 	recovered REAL NOT NULL DEFAULT 0,
 	retired_date TEXT NOT NULL DEFAULT '',
 	retired_reason TEXT NOT NULL DEFAULT '',
+	hidden INTEGER NOT NULL DEFAULT 0,
 	created_at TEXT NOT NULL,
 	updated_at TEXT NOT NULL
 );
@@ -87,5 +91,62 @@ func Open(dbPath string) (*sql.DB, error) {
 		return nil, fmt.Errorf("init schema: %w", err)
 	}
 
+	if err := migrateSchema(conn); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("migrate schema: %w", err)
+	}
+
 	return conn, nil
+}
+
+func migrateSchema(conn *sql.DB) error {
+	migrations := []struct {
+		table  string
+		column string
+		ddl    string
+	}{
+		{"items", "receipt_urls", `ALTER TABLE items ADD COLUMN receipt_urls TEXT NOT NULL DEFAULT '[]'`},
+		{"items", "maintenance_days", `ALTER TABLE items ADD COLUMN maintenance_days INTEGER NOT NULL DEFAULT 0`},
+		{"items", "last_maintained_date", `ALTER TABLE items ADD COLUMN last_maintained_date TEXT NOT NULL DEFAULT ''`},
+		{"items", "hidden", `ALTER TABLE items ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0`},
+	}
+
+	for _, m := range migrations {
+		exists, err := columnExists(conn, m.table, m.column)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			if _, err := conn.Exec(m.ddl); err != nil {
+				return fmt.Errorf("add column %s.%s: %w", m.table, m.column, err)
+			}
+		}
+	}
+	return nil
+}
+
+func columnExists(conn *sql.DB, table, column string) (bool, error) {
+	rows, err := conn.Query(fmt.Sprintf("PRAGMA table_info(%s)", table))
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var (
+			cid        int
+			name       string
+			colType    string
+			notNull    int
+			defaultVal sql.NullString
+			pk         int
+		)
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &defaultVal, &pk); err != nil {
+			return false, err
+		}
+		if name == column {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
