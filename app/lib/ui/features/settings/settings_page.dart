@@ -13,6 +13,7 @@ import '../items/hidden_items_page.dart';
 import '../items/order_import_page.dart';
 import '../share/share_poster_page.dart';
 import 'update_sheet.dart';
+import 'widget_studio_page.dart';
 
 class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key, required this.vm});
@@ -920,6 +921,17 @@ class _SettingsPageState extends State<SettingsPage> {
                         Navigator.of(context).push(
                           CupertinoPageRoute(
                             builder: (_) => OrderImportPage(vm: vm),
+                          ),
+                        );
+                      },
+                    ),
+                    SpecRow(
+                      label: '桌面小组件（2×2 静物 · 4×2 日均 · 4×2 心愿）',
+                      value: '去配置',
+                      onTap: () {
+                        Navigator.of(context).push(
+                          CupertinoPageRoute(
+                            builder: (_) => WidgetStudioPage(vm: vm),
                           ),
                         );
                       },

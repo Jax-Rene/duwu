@@ -50,6 +50,50 @@ class ReminderSettings {
       };
 }
 
+class WidgetPreferences {
+  const WidgetPreferences({
+    this.theme = 'auto',
+    this.poolMode = 'value',
+    this.defaultPrivacy = false,
+  });
+
+  /// 'auto' | 'light' | 'dark' | 'frost'
+  final String theme;
+
+  /// 'value' (lowest daily cost first) | 'recent' (newest purchase date first)
+  final String poolMode;
+
+  final bool defaultPrivacy;
+
+  WidgetPreferences copyWith({
+    String? theme,
+    String? poolMode,
+    bool? defaultPrivacy,
+  }) {
+    return WidgetPreferences(
+      theme: theme ?? this.theme,
+      poolMode: poolMode ?? this.poolMode,
+      defaultPrivacy: defaultPrivacy ?? this.defaultPrivacy,
+    );
+  }
+
+  factory WidgetPreferences.fromJson(Map<String, dynamic> json) {
+    final t = json['theme'] as String? ?? 'auto';
+    final p = json['poolMode'] as String? ?? 'value';
+    return WidgetPreferences(
+      theme: const {'auto', 'light', 'dark', 'frost'}.contains(t) ? t : 'auto',
+      poolMode: const {'value', 'recent'}.contains(p) ? p : 'value',
+      defaultPrivacy: json['defaultPrivacy'] as bool? ?? false,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'theme': theme,
+        'poolMode': poolMode,
+        'defaultPrivacy': defaultPrivacy,
+      };
+}
+
 class PendingSyncOp {
   const PendingSyncOp({
     required this.id,
@@ -92,6 +136,7 @@ class LocalStorageService {
   static const _kPendingOps = 'duwu_pending_ops_v1';
   static const _kCustomCategories = 'duwu_custom_categories_v1';
   static const _kReminderSettings = 'duwu_reminder_settings_v1';
+  static const _kWidgetPrefs = 'duwu_widget_prefs_v1';
 
   Future<DuwuSnapshot> loadSnapshot() async {
     final prefs = await SharedPreferences.getInstance();
@@ -188,6 +233,24 @@ class LocalStorageService {
   Future<void> saveReminderSettings(ReminderSettings settings) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kReminderSettings, jsonEncode(settings.toJson()));
+  }
+
+  Future<WidgetPreferences> loadWidgetPreferences() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_kWidgetPrefs);
+    if (raw == null || raw.isEmpty) return const WidgetPreferences();
+    try {
+      return WidgetPreferences.fromJson(
+        jsonDecode(raw) as Map<String, dynamic>,
+      );
+    } catch (_) {
+      return const WidgetPreferences();
+    }
+  }
+
+  Future<void> saveWidgetPreferences(WidgetPreferences widgetPrefs) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_kWidgetPrefs, jsonEncode(widgetPrefs.toJson()));
   }
 
   Future<ServerConfig> loadServerConfig() async {

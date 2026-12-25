@@ -3,6 +3,7 @@ import 'package:duwu_app/data/repositories/duwu_repository.dart';
 import 'package:duwu_app/data/services/api_client.dart';
 import 'package:duwu_app/data/services/local_storage.dart';
 import 'package:duwu_app/data/services/update_service.dart';
+import 'package:duwu_app/data/services/widget_sync_service.dart';
 import 'package:duwu_app/domain/models/item.dart';
 import 'package:duwu_app/domain/models/wish.dart';
 import 'package:duwu_app/ui/features/app_view_model.dart';
@@ -276,6 +277,125 @@ void main() {
       expect(detectEcommerceSharePlatform('https://example.com/blog/hello'), isNull);
     });
   });
+
+  group('buildWidgetPayload', () {
+    test('excludes hidden/retired items and respects poolMode sorting', () {
+      final ref = DateTime(2026, 12, 25);
+      final items = [
+        const AssetItem(
+          id: 'old_cheap',
+          name: 'HHKB',
+          brand: 'PFU',
+          category: '数码',
+          price: 1000,
+          purchaseDate: '2024-04-01', // ~1000d -> ~¥1/天
+          status: ItemStatus.active,
+          room: '书房',
+          container: '桌面',
+          imageUrl: '/uploads/hhkb.png',
+        ),
+        const AssetItem(
+          id: 'new_pricey',
+          name: 'Leica Q3',
+          brand: 'Leica',
+          category: '摄影',
+          price: 4000,
+          purchaseDate: '2026-12-15', // 10d -> ¥400/天
+          status: ItemStatus.active,
+          room: '书房',
+          container: '防潮箱',
+          imageUrl: '/uploads/q3.png',
+        ),
+        const AssetItem(
+          id: 'secret',
+          name: '私密物品',
+          brand: 'X',
+          category: '兴趣',
+          price: 9999,
+          purchaseDate: '2026-12-24',
+          status: ItemStatus.active,
+          room: '暗格',
+          container: '',
+          hidden: true,
+        ),
+        const AssetItem(
+          id: 'gone',
+          name: '已出掉',
+          brand: 'X',
+          category: '数码',
+          price: 500,
+          purchaseDate: '2025-01-01',
+          status: ItemStatus.retired,
+          room: '书房',
+          container: '',
+          retiredDate: '2026-01-01',
+        ),
+      ];
+      final wishes = [
+        const WishItem(
+          id: 'w_soon',
+          name: 'Sony 35mm',
+          brand: 'Sony',
+          category: '摄影',
+          price: 8899,
+          createdDate: '2026-12-15',
+          coolDays: 14, // 4d left
+        ),
+        const WishItem(
+          id: 'w_later',
+          name: 'Rimowa',
+          brand: 'Rimowa',
+          category: '出行',
+          price: 5400,
+          createdDate: '2026-12-24',
+          coolDays: 21, // 20d left
+        ),
+        const WishItem(
+          id: 'w_done',
+          name: '已放弃',
+          brand: 'X',
+          category: '数码',
+          price: 1000,
+          createdDate: '2026-12-01',
+          coolDays: 7,
+          status: WishStatus.abandoned,
+        ),
+      ];
+
+      final byValue = buildWidgetPayload(
+        items: items,
+        wishes: wishes,
+        savedAmount: 1000,
+        resistedCount: 1,
+        poolMode: 'value',
+        reference: ref,
+      );
+      expect(byValue['inUseCount'], 2);
+      expect(byValue['totalActiveValue'], 5000);
+      expect((byValue['inUseCalc'] as List).length, 2);
+      expect(
+        (byValue['items'] as List).map((e) => (e as Map)['id']).toList(),
+        ['old_cheap', 'new_pricey'],
+      );
+      expect(
+        (byValue['wishes'] as List).map((e) => (e as Map)['id']).toList(),
+        ['w_soon', 'w_later'],
+      );
+
+      final byRecent = buildWidgetPayload(
+        items: items,
+        wishes: wishes,
+        savedAmount: 1000,
+        resistedCount: 1,
+        poolMode: 'recent',
+        reference: ref,
+      );
+      expect(
+        (byRecent['items'] as List).map((e) => (e as Map)['id']).toList(),
+        ['new_pricey', 'old_cheap'],
+      );
+    });
+  });
 }
 
 class _InMemoryStorage extends LocalStorageService {
@@ -306,4 +426,11 @@ class _InMemoryStorage extends LocalStorageService {
   @override
   Future<ReminderSettings> loadReminderSettings() async =>
       const ReminderSettings();
+
+  @override
+  Future<WidgetPreferences> loadWidgetPreferences() async =>
+      const WidgetPreferences();
+
+  @override
+  Future<void> saveWidgetPreferences(WidgetPreferences widgetPrefs) async {}
 }

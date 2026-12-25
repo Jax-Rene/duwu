@@ -32,6 +32,7 @@ class DuwuRepository {
   List<PendingSyncOp> _pendingOps = [];
   List<String> _customCategories = [];
   ReminderSettings _reminderSettings = const ReminderSettings();
+  WidgetPreferences _widgetPreferences = const WidgetPreferences();
 
   DuwuSnapshot get snapshot => _snapshot;
   ServerConfig get serverConfig => _serverConfig;
@@ -39,6 +40,7 @@ class DuwuRepository {
   int get pendingSyncCount => _pendingOps.length;
   List<String> get customCategories => List.unmodifiable(_customCategories);
   ReminderSettings get reminderSettings => _reminderSettings;
+  WidgetPreferences get widgetPreferences => _widgetPreferences;
 
   Future<void> init() async {
     _snapshot = await storage.loadSnapshot();
@@ -47,6 +49,7 @@ class DuwuRepository {
     _pendingOps = await storage.loadPendingOps();
     _customCategories = await storage.loadCustomCategories();
     _reminderSettings = await storage.loadReminderSettings();
+    _widgetPreferences = await storage.loadWidgetPreferences();
   }
 
   Future<void> setThemeMode(ThemeMode mode) async {
@@ -69,6 +72,11 @@ class DuwuRepository {
   Future<void> saveReminderSettings(ReminderSettings settings) async {
     _reminderSettings = settings;
     await storage.saveReminderSettings(settings);
+  }
+
+  Future<void> saveWidgetPreferences(WidgetPreferences prefs) async {
+    _widgetPreferences = prefs;
+    await storage.saveWidgetPreferences(prefs);
   }
 
   ThemeMode _parseThemeMode(String raw) {

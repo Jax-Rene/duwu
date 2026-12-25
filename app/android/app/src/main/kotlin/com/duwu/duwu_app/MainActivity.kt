@@ -141,18 +141,37 @@ class MainActivity : FlutterActivity() {
                         ReminderReceiver.showNotificationNow(this, id, title, body)
                         result.success(true)
                     }
-                    "updateHomeWidget" -> {
-                        val totalValue = call.argument<String>("totalValue") ?: "¥0"
-                        val dailyCost = call.argument<String>("dailyCost") ?: "¥0.0/天"
-                        val subtitle = call.argument<String>("subtitle") ?: ""
-                        val wishSummary = call.argument<String>("wishSummary") ?: ""
-                        DuwuWidgetProvider.saveAndRefreshAll(
+                    "syncHomeWidgets" -> {
+                        val payloadJson = call.argument<String>("payloadJson") ?: "{}"
+                        val theme = call.argument<String>("theme")
+                        val privacy = call.argument<Boolean>("privacy")
+                        val syncPrivacy = call.argument<Boolean>("syncPrivacy") ?: false
+                        DuwuWidgetStore.saveSyncPayload(
                             this,
-                            totalValue,
-                            dailyCost,
-                            subtitle,
-                            wishSummary
+                            payloadJson,
+                            theme,
+                            privacy,
+                            syncPrivacy,
                         )
+                        DuwuWidgetStore.refreshAllWidgets(this)
+                        result.success(true)
+                    }
+                    "getWidgetState" -> {
+                        result.success(
+                            mapOf(
+                                "thumbsDir" to DuwuWidgetStore.thumbsDir(this).absolutePath,
+                                "theme" to DuwuWidgetStore.getTheme(this),
+                                "privacy" to DuwuWidgetStore.isPrivacyMasked(this),
+                                "canPin" to DuwuWidgetStore.canPinWidgets(this),
+                            )
+                        )
+                    }
+                    "requestPinWidget" -> {
+                        val kind = call.argument<String>("kind") ?: "daily"
+                        result.success(DuwuWidgetStore.requestPinWidget(this, kind))
+                    }
+                    "updateHomeWidget" -> {
+                        DuwuWidgetStore.refreshAllWidgets(this)
                         result.success(true)
                     }
                     "saveFileToDownloads" -> {
@@ -202,8 +221,19 @@ class MainActivity : FlutterActivity() {
 
     private fun extractSharePayload(intent: Intent): Map<String, String>? {
         val action = intent.action ?: return null
-        if (action == Intent.ACTION_VIEW && intent.data?.scheme == "duwu" && intent.data?.host == "quick-add") {
-            return mapOf("type" to "quick_add")
+        if (action == Intent.ACTION_VIEW && intent.data?.scheme == "duwu") {
+            val host = intent.data?.host ?: ""
+            return when (host) {
+                "quick-add" -> mapOf("type" to "quick_add")
+                "search" -> mapOf("type" to "search")
+                "wish" -> mapOf("type" to "wish")
+                "home" -> mapOf("type" to "home")
+                "item" -> {
+                    val itemId = intent.data?.pathSegments?.firstOrNull()?.trim() ?: ""
+                    if (itemId.isNotEmpty()) mapOf("type" to "item", "text" to itemId) else null
+                }
+                else -> null
+            }
         }
         if (action == Intent.ACTION_SEND) {
             val mime = intent.type ?: ""

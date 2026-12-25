@@ -1,4 +1,5 @@
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -14,9 +15,14 @@ import 'item_detail_page.dart';
 import 'order_import_page.dart';
 
 class ItemsPage extends StatefulWidget {
-  const ItemsPage({super.key, required this.vm});
+  const ItemsPage({
+    super.key,
+    required this.vm,
+    this.searchTrigger,
+  });
 
   final AppViewModel vm;
+  final ValueListenable<int>? searchTrigger;
 
   @override
   State<ItemsPage> createState() => _ItemsPageState();
@@ -27,7 +33,28 @@ class _ItemsPageState extends State<ItemsPage> {
   final _searchCtrl = TextEditingController();
 
   @override
+  void initState() {
+    super.initState();
+    widget.searchTrigger?.addListener(_onSearchTriggered);
+  }
+
+  @override
+  void didUpdateWidget(covariant ItemsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.searchTrigger != widget.searchTrigger) {
+      oldWidget.searchTrigger?.removeListener(_onSearchTriggered);
+      widget.searchTrigger?.addListener(_onSearchTriggered);
+    }
+  }
+
+  void _onSearchTriggered() {
+    if (!mounted) return;
+    setState(() => _searching = true);
+  }
+
+  @override
   void dispose() {
+    widget.searchTrigger?.removeListener(_onSearchTriggered);
     _searchCtrl.dispose();
     super.dispose();
   }

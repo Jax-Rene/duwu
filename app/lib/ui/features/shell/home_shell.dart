@@ -10,6 +10,7 @@ import '../../core/theme.dart';
 import '../../core/widgets.dart';
 import '../app_view_model.dart';
 import '../items/add_item_sheet.dart';
+import '../items/item_detail_page.dart';
 import '../items/items_page.dart';
 import '../items/order_import_page.dart';
 import '../settings/update_sheet.dart';
@@ -29,6 +30,7 @@ class HomeShell extends StatefulWidget {
 class _HomeShellState extends State<HomeShell> {
   int _index = 0;
   final _updateService = UpdateService();
+  final _searchTrigger = ValueNotifier<int>(0);
   StreamSubscription<IncomingSharePayload>? _shareSub;
 
   @override
@@ -46,6 +48,7 @@ class _HomeShellState extends State<HomeShell> {
   @override
   void dispose() {
     _shareSub?.cancel();
+    _searchTrigger.dispose();
     super.dispose();
   }
 
@@ -61,6 +64,33 @@ class _HomeShellState extends State<HomeShell> {
     if (payload.type == 'quick_add') {
       setState(() => _index = 0);
       showAddItemSheet(context, widget.vm);
+      return;
+    }
+    if (payload.type == 'search') {
+      setState(() => _index = 0);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _searchTrigger.value++;
+      });
+      return;
+    }
+    if (payload.type == 'wish') {
+      setState(() => _index = 3);
+      return;
+    }
+    if (payload.type == 'home') {
+      setState(() => _index = 0);
+      return;
+    }
+    if (payload.type == 'item' && payload.text.trim().isNotEmpty) {
+      final item = widget.vm.findItemById(payload.text.trim());
+      if (item != null && !item.hidden) {
+        setState(() => _index = 0);
+        Navigator.of(context).push(
+          CupertinoPageRoute(
+            builder: (_) => ItemDetailPage(vm: widget.vm, itemId: item.id),
+          ),
+        );
+      }
       return;
     }
     if (payload.type == 'text' && payload.text.trim().isNotEmpty) {
@@ -172,7 +202,7 @@ class _HomeShellState extends State<HomeShell> {
   Widget build(BuildContext context) {
     final c = context.g;
     final pages = [
-      ItemsPage(vm: widget.vm),
+      ItemsPage(vm: widget.vm, searchTrigger: _searchTrigger),
       SpacesPage(vm: widget.vm),
       StatsPage(vm: widget.vm),
       WishPage(vm: widget.vm),

@@ -3,85 +3,89 @@ package com.duwu.duwu_app
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import android.widget.RemoteViews
 
+/** 4x2 日均 — minimalist daily-cost hero card with in-place privacy toggle. */
 class DuwuWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(
         context: Context,
         appWidgetManager: AppWidgetManager,
-        appWidgetIds: IntArray
+        appWidgetIds: IntArray,
     ) {
-        for (appWidgetId in appWidgetIds) {
-            updateSingleWidget(context, appWidgetManager, appWidgetId)
+        DuwuWidgetStore.scheduleMidnightRefresh(context)
+        for (id in appWidgetIds) {
+            updateSingle(context, appWidgetManager, id)
         }
     }
 
     companion object {
-        private const val PREFS_NAME = "duwu_widget_prefs"
-        private const val KEY_TOTAL = "totalValue"
-        private const val KEY_DAILY = "dailyCost"
-        private const val KEY_SUB = "subtitle"
-        private const val KEY_WISH = "wishSummary"
-
-        fun saveAndRefreshAll(
-            context: Context,
-            totalValue: String,
-            dailyCost: String,
-            subtitle: String,
-            wishSummary: String
-        ) {
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putString(KEY_TOTAL, totalValue)
-                .putString(KEY_DAILY, dailyCost)
-                .putString(KEY_SUB, subtitle)
-                .putString(KEY_WISH, wishSummary)
-                .apply()
-
-            val manager = AppWidgetManager.getInstance(context)
-            val ids = manager.getAppWidgetIds(ComponentName(context, DuwuWidgetProvider::class.java))
-            for (id in ids) {
-                updateSingleWidget(context, manager, id)
-            }
-        }
-
-        private fun updateSingleWidget(
+        fun updateSingle(
             context: Context,
             appWidgetManager: AppWidgetManager,
-            appWidgetId: Int
+            appWidgetId: Int,
         ) {
-            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            val total = prefs.getString(KEY_TOTAL, "¥0") ?: "¥0"
-            val daily = prefs.getString(KEY_DAILY, "¥0.0/天") ?: "¥0.0/天"
-            val sub = prefs.getString(KEY_SUB, "在役 0 件") ?: "在役 0 件"
-            val wish = prefs.getString(KEY_WISH, "打开渡物查看资产") ?: "打开渡物查看资产"
+            val palette = DuwuWidgetStore.resolvePalette(context)
+            val data = DuwuWidgetStore.loadSnapshot(context)
+            val masked = DuwuWidgetStore.isPrivacyMasked(context)
+
+            val dailyText = if (masked) "¥ •••" else DuwuWidgetStore.formatDaily(data.totalDailyCost)
+            val totalLine = if (masked) {
+                "总资产 ¥ ••••• · ${data.inUseCount} 件"
+            } else {
+                "总资产 ${DuwuWidgetStore.formatMoneyInt(data.totalActiveValue)} · ${data.inUseCount} 件"
+            }
 
             val views = RemoteViews(context.packageName, R.layout.widget_duwu).apply {
-                setTextViewText(R.id.widget_total_value, total)
-                setTextViewText(R.id.widget_daily_cost, "日均 $daily")
-                setTextViewText(R.id.widget_subtitle, sub)
-                setTextViewText(R.id.widget_wish_summary, wish)
+                setInt(R.id.widget_root, "setBackgroundResource", palette.cardBgRes)
+                setInt(R.id.widget_quick_add, "setBackgroundResource", palette.solidCircleRes)
+                setInt(R.id.widget_quick_search, "setBackgroundResource", palette.subtleCircleRes)
+
+                setInt(R.id.widget_boat_icon, "setColorFilter", palette.ink3)
+                setInt(R.id.widget_eye_icon, "setColorFilter", palette.ink3)
+                setImageViewResource(
+                    R.id.widget_eye_icon,
+                    if (masked) R.drawable.ic_duwu_eye_off else R.drawable.ic_duwu_eye,
+                )
+                setInt(R.id.widget_plus_icon, "setColorFilter", palette.btnFg)
+                setInt(R.id.widget_search_icon, "setColorFilter", palette.ink2)
+
+                setTextColor(R.id.widget_daily_label, palette.ink3)
+                setTextColor(R.id.widget_daily_value, palette.ink)
+                setTextColor(R.id.widget_daily_unit, palette.ink2)
+                setTextColor(R.id.widget_total_line, palette.ink3)
+
+                setTextViewText(R.id.widget_daily_value, dailyText)
+                setTextViewText(R.id.widget_total_line, totalLine)
             }
 
-            val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
+            val piFlags = DuwuWidgetStore.pendingIntentFlags()
 
-            val launchIntent = Intent(context, MainActivity::class.java).apply {
+            // In-place privacy toggle on left area
+            views.setOnClickPendingIntent(
+                R.id.widget_daily_area,
+                DuwuWidgetStore.broadcastPi(context, 7101, DuwuWidgetStore.ACTION_TOGGLE_PRIVACY),
+            )
+
+            // Quick Add (+) -> duwu://quick-add
+            val addIntent = Intent(Intent.ACTION_VIEW, Uri.parse("duwu://quick-add"), context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             }
-            val launchPi = PendingIntent.getActivity(context, 7001, launchIntent, piFlags)
-            views.setOnClickPendingIntent(R.id.widget_root, launchPi)
+            views.setOnClickPendingIntent(
+                R.id.widget_quick_add,
+                PendingIntent.getActivity(context, 7002, addIntent, piFlags),
+            )
 
-            val quickAddIntent = Intent(Intent.ACTION_VIEW, Uri.parse("duwu://quick-add"), context, MainActivity::class.java).apply {
+            // Quick Search -> duwu://search
+            val searchIntent = Intent(Intent.ACTION_VIEW, Uri.parse("duwu://search"), context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             }
-            val quickAddPi = PendingIntent.getActivity(context, 7002, quickAddIntent, piFlags)
-            views.setOnClickPendingIntent(R.id.widget_quick_add, quickAddPi)
+            views.setOnClickPendingIntent(
+                R.id.widget_quick_search,
+                PendingIntent.getActivity(context, 7003, searchIntent, piFlags),
+            )
 
             appWidgetManager.updateAppWidget(appWidgetId, views)
         }

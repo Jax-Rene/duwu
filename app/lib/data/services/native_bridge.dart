@@ -23,6 +23,29 @@ class IncomingSharePayload {
   }
 }
 
+class NativeWidgetState {
+  const NativeWidgetState({
+    this.thumbsDir = '',
+    this.theme = 'auto',
+    this.privacy = false,
+    this.canPin = false,
+  });
+
+  final String thumbsDir;
+  final String theme;
+  final bool privacy;
+  final bool canPin;
+
+  factory NativeWidgetState.fromMap(Map<dynamic, dynamic> map) {
+    return NativeWidgetState(
+      thumbsDir: map['thumbsDir'] as String? ?? '',
+      theme: map['theme'] as String? ?? 'auto',
+      privacy: map['privacy'] as bool? ?? false,
+      canPin: map['canPin'] as bool? ?? false,
+    );
+  }
+}
+
 class ScheduledReminder {
   const ScheduledReminder({
     required this.id,
@@ -114,6 +137,46 @@ class NativeBridgeService {
     } catch (_) {}
   }
 
+  Future<NativeWidgetState> getWidgetState() async {
+    if (!Platform.isAndroid) return const NativeWidgetState();
+    try {
+      final res = await _channel.invokeMethod<dynamic>('getWidgetState');
+      if (res is Map) {
+        return NativeWidgetState.fromMap(res);
+      }
+    } catch (_) {}
+    return const NativeWidgetState();
+  }
+
+  Future<void> syncHomeWidgets({
+    required String payloadJson,
+    required String theme,
+    required bool privacy,
+    bool syncPrivacy = false,
+  }) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _channel.invokeMethod<void>('syncHomeWidgets', {
+        'payloadJson': payloadJson,
+        'theme': theme,
+        'privacy': privacy,
+        'syncPrivacy': syncPrivacy,
+      });
+    } catch (_) {}
+  }
+
+  Future<bool> requestPinWidget(String kind) async {
+    if (!Platform.isAndroid) return false;
+    try {
+      final ok = await _channel.invokeMethod<bool>('requestPinWidget', {
+        'kind': kind,
+      });
+      return ok ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<void> updateHomeWidget({
     required String totalValueText,
     required String dailyCostText,
@@ -122,12 +185,7 @@ class NativeBridgeService {
   }) async {
     if (!Platform.isAndroid) return;
     try {
-      await _channel.invokeMethod<void>('updateHomeWidget', {
-        'totalValue': totalValueText,
-        'dailyCost': dailyCostText,
-        'subtitle': subtitleText,
-        'wishSummary': wishSummaryText,
-      });
+      await _channel.invokeMethod<void>('updateHomeWidget');
     } catch (_) {}
   }
 

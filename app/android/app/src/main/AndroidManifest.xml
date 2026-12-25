@@ -39,7 +39,7 @@
                 <action android:name="android.intent.action.VIEW"/>
                 <category android:name="android.intent.category.DEFAULT"/>
                 <category android:name="android.intent.category.BROWSABLE"/>
-                <data android:scheme="duwu" android:host="quick-add"/>
+                <data android:scheme="duwu" />
             </intent-filter>
         </activity>
         <receiver
@@ -48,7 +48,7 @@
         <receiver
             android:name=".DuwuWidgetProvider"
             android:exported="true"
-            android:label="渡物 · 资产小组件">
+            android:label="渡物 · 日均">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
@@ -56,6 +56,31 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/duwu_widget_info" />
         </receiver>
+        <receiver
+            android:name=".DuwuStillLifeWidgetProvider"
+            android:exported="true"
+            android:label="渡物 · 静物">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/duwu_still_life_widget_info" />
+        </receiver>
+        <receiver
+            android:name=".DuwuWishWidgetProvider"
+            android:exported="true"
+            android:label="渡物 · 心愿">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/duwu_wish_widget_info" />
+        </receiver>
+        <receiver
+            android:name=".DuwuWidgetActionReceiver"
+            android:exported="false" />
         <provider
             android:name=".ApkContentProvider"
             android:authorities="${applicationId}.apkprovider"

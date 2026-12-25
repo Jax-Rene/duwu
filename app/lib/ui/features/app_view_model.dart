@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -7,6 +8,7 @@ import '../../data/repositories/duwu_repository.dart';
 import '../../data/services/api_client.dart';
 import '../../data/services/local_storage.dart';
 import '../../data/services/native_bridge.dart';
+import '../../data/services/widget_sync_service.dart';
 import '../../domain/models/item.dart';
 import '../../domain/models/wish.dart';
 import '../core/formatters.dart';
@@ -36,6 +38,7 @@ class AppViewModel extends ChangeNotifier {
   String? get lastSyncError => _lastSyncError;
   int get pendingSyncCount => _repo.pendingSyncCount;
   ReminderSettings get reminderSettings => _repo.reminderSettings;
+  WidgetPreferences get widgetPreferences => _repo.widgetPreferences;
   List<String> get customCategories => _repo.customCategories;
 
   /// All item categories (built-in + custom + any category already used by items).
@@ -192,31 +195,84 @@ class AppViewModel extends ChangeNotifier {
     _syncLocalReminders();
   }
 
-  void _syncHomeWidget() {
-    final totalText = formatMoney(totalActiveValue, privacy: _privacyMode);
-    final dailyText =
-        '${formatMoney(totalDailyCost, decimals: 1, privacy: _privacyMode)}/天';
-    final subText = '在役 ${inUseItems.length} 件 · 闲置 $idleCount';
+  void _syncHomeWidget({bool syncPrivacy = false}) {
+    final prefs = _repo.widgetPreferences;
+    final payload = buildWidgetPayload(
+      items: allItems,
+      wishes: wishes,
+      savedAmount: savedAmount,
+      resistedCount: resistedCount,
+      poolMode: prefs.poolMode,
+    );
+    final payloadJson = jsonEncode(payload);
+    final privacy = syncPrivacy ? _privacyMode : prefs.defaultPrivacy;
 
-    String wishSummary = '心愿单已清空';
-    if (wishes.isNotEmpty) {
-      final readyCount = wishes.where((w) => w.isReady()).length;
-      if (readyCount > 0) {
-        wishSummary = '$readyCount 件心愿冷静期已满';
-      } else {
-        final next = List<WishItem>.from(wishes)
-          ..sort((a, b) => a.remainingCoolDays().compareTo(b.remainingCoolDays()));
-        final first = next.first;
-        wishSummary = '${first.name} · 冷静剩 ${first.remainingCoolDays()} 天';
+    NativeBridgeService.instance.syncHomeWidgets(
+      payloadJson: payloadJson,
+      theme: prefs.theme,
+      privacy: privacy,
+      syncPrivacy: syncPrivacy,
+    );
+
+    // Cache thumbnails in background and refresh widgets if any changed
+    () async {
+      final nativeState = await NativeBridgeService.instance.getWidgetState();
+      if (nativeState.thumbsDir.isEmpty) return;
+      final changed = await WidgetSyncService.instance.syncThumbnails(
+        thumbsDir: nativeState.thumbsDir,
+        payload: payload,
+        serverBaseUrl: _repo.serverConfig.baseUrl,
+        apiToken: _repo.serverConfig.apiToken,
+      );
+      if (changed) {
+        await NativeBridgeService.instance.syncHomeWidgets(
+          payloadJson: payloadJson,
+          theme: prefs.theme,
+          privacy: privacy,
+          syncPrivacy: false,
+        );
+      }
+    }();
+  }
+
+  Future<void> updateWidgetPreferences(
+    WidgetPreferences prefs, {
+    bool syncPrivacy = false,
+  }) async {
+    await _repo.saveWidgetPreferences(prefs);
+    final payload = buildWidgetPayload(
+      items: allItems,
+      wishes: wishes,
+      savedAmount: savedAmount,
+      resistedCount: resistedCount,
+      poolMode: prefs.poolMode,
+    );
+    final payloadJson = jsonEncode(payload);
+    await NativeBridgeService.instance.syncHomeWidgets(
+      payloadJson: payloadJson,
+      theme: prefs.theme,
+      privacy: prefs.defaultPrivacy,
+      syncPrivacy: syncPrivacy,
+    );
+    notifyListeners();
+
+    final nativeState = await NativeBridgeService.instance.getWidgetState();
+    if (nativeState.thumbsDir.isNotEmpty) {
+      final changed = await WidgetSyncService.instance.syncThumbnails(
+        thumbsDir: nativeState.thumbsDir,
+        payload: payload,
+        serverBaseUrl: _repo.serverConfig.baseUrl,
+        apiToken: _repo.serverConfig.apiToken,
+      );
+      if (changed) {
+        await NativeBridgeService.instance.syncHomeWidgets(
+          payloadJson: payloadJson,
+          theme: prefs.theme,
+          privacy: prefs.defaultPrivacy,
+          syncPrivacy: false,
+        );
       }
     }
-
-    NativeBridgeService.instance.updateHomeWidget(
-      totalValueText: totalText,
-      dailyCostText: dailyText,
-      subtitleText: subText,
-      wishSummaryText: wishSummary,
-    );
   }
 
   void _syncLocalReminders() {
@@ -346,7 +402,7 @@ class AppViewModel extends ChangeNotifier {
 
   void togglePrivacy() {
     _privacyMode = !_privacyMode;
-    _syncHomeWidget();
+    _syncHomeWidget(syncPrivacy: true);
     notifyListeners();
   }
 
