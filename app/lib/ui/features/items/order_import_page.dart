@@ -11,31 +11,15 @@ import '../app_view_model.dart';
 import '../settings/settings_page.dart';
 
 /// Detects whether clipboard / pasted text looks like a share page or share copy
-/// from common Chinese e-commerce platforms (JD, Taobao/Tmall, Dewu, Pinduoduo,
-/// Douyin Mall, plus Xianyu / Zhuanzhuan). Returns the normalized platform name
-/// or `null` if the text does not look like an e-commerce share link/copy.
+/// from common Chinese e-commerce platforms (JD, Taobao/Tmall, Xiaohongshu,
+/// Dewu, Pinduoduo, Douyin Mall, plus Xianyu / Zhuanzhuan). Returns the
+/// normalized platform name or `null` if the text does not look like an
+/// e-commerce share link/copy.
 String? detectEcommerceSharePlatform(String raw) {
   final text = raw.trim();
   if (text.isEmpty) return null;
   final lower = text.toLowerCase();
 
-  // 1. Direct known domain matches (always high confidence)
-  const domainRules = <(List<String>, String)>[
-    (['jd.com', '3.cn', 'jingdong.com'], '京东'),
-    (['taobao.com', 'tmall.com', 'tb.cn'], '淘宝'),
-    (['dewu.com', 'poizon.com', 'dw4.co'], '得物'),
-    (['yangkeduo.com', 'pinduoduo.com'], '拼多多'),
-    (['douyin.com', 'iesdouyin.com', 'jinritemai.com'], '抖音商城'),
-    (['goofish.com', '2.taobao.com'], '闲鱼'),
-    (['zhuanzhuan.com'], '转转'),
-  ];
-  for (final (domains, platform) in domainRules) {
-    for (final d in domains) {
-      if (lower.contains(d)) return platform;
-    }
-  }
-
-  // 2. Platform keyword + share-copy / URL cues (handles short口令 without URL)
   final hasUrl = lower.contains('http://') || lower.contains('https://');
   final hasShareCue = hasUrl ||
       text.contains('口令') ||
@@ -50,9 +34,39 @@ String? detectEcommerceSharePlatform(String raw) {
       text.contains('¥') ||
       RegExp(r'[《(（【][A-Za-z0-9]{6,}[》)）】]').hasMatch(text);
 
+  // 0. High-priority platform disambiguation before generic short-link domains
+  // (e.g. Xianyu shares frequently use m.tb.cn URLs).
+  if (hasShareCue &&
+      (lower.contains('闲鱼') ||
+          lower.contains('goofish.com') ||
+          lower.contains('2.taobao.com'))) {
+    return '闲鱼';
+  }
+
+  // 1. Direct known domain matches (always high confidence)
+  const domainRules = <(List<String>, String)>[
+    (['xhslink.com', 'xiaohongshu.com', 'xhsdiscover://'], '小红书'),
+    (['jd.com', '3.cn', 'jingdong.com'], '京东'),
+    (['taobao.com', 'tmall.com', 'tb.cn'], '淘宝'),
+    (['dewu.com', 'poizon.com', 'dw4.co'], '得物'),
+    (['yangkeduo.com', 'pinduoduo.com'], '拼多多'),
+    (['douyin.com', 'iesdouyin.com', 'jinritemai.com'], '抖音商城'),
+    (['goofish.com', '2.taobao.com'], '闲鱼'),
+    (['zhuanzhuan.com'], '转转'),
+    (['amazon.cn', 'amazon.com', 'amzn.to'], '亚马逊'),
+    (['weidian.com', 'k.youshop10.com'], '微店'),
+  ];
+  for (final (domains, platform) in domainRules) {
+    for (final d in domains) {
+      if (lower.contains(d)) return platform;
+    }
+  }
+
+  // 2. Platform keyword + share-copy / URL cues (handles short口令 without URL)
   if (!hasShareCue) return null;
 
   const keywordRules = <(List<String>, String)>[
+    (['小红书', '小红书app'], '小红书'),
     (['得物', '毒app', 'poizon'], '得物'),
     (['抖音商城', '抖店', '抖音'], '抖音商城'),
     (['拼多多'], '拼多多'),
@@ -104,7 +118,7 @@ class OrderImportPage extends StatefulWidget {
 }
 
 class _OrderImportPageState extends State<OrderImportPage> {
-  static const _supportedPlatforms = ['京东', '淘宝', '得物', '拼多多', '抖音商城'];
+  static const _supportedPlatforms = ['京东', '淘宝', '小红书', '得物', '拼多多', '抖音商城'];
 
   final List<_DraftOrderRow> _rows = [];
   final _linkCtrl = TextEditingController();
@@ -183,7 +197,7 @@ class _OrderImportPageState extends State<OrderImportPage> {
         if (manual) {
           setState(() {
             _detectedPlatform = null;
-            _notice = '剪贴板为空，请先在京东 / 淘宝 / 得物 / 拼多多 / 抖音商城复制商品分享链接';
+            _notice = '剪贴板为空，请先在京东 / 淘宝 / 小红书 / 得物 / 拼多多 / 抖音商城复制商品分享链接';
           });
         }
         return;
@@ -439,7 +453,7 @@ class _OrderImportPageState extends State<OrderImportPage> {
                     TextField(
                       controller: platformCtrl,
                       style: TextStyle(fontSize: 14.5, color: c.ink),
-                      decoration: _inputDeco(c, '购买平台（京东 / 淘宝 / 得物 / 拼多多 / 抖音商城）'),
+                      decoration: _inputDeco(c, '购买平台（京东 / 淘宝 / 小红书 / 得物 / 拼多多 / 抖音商城）'),
                     ),
                     const SizedBox(height: 12),
                     Wrap(
@@ -841,7 +855,7 @@ class _OrderImportPageState extends State<OrderImportPage> {
               }
             },
             decoration: InputDecoration(
-              hintText: '粘贴京东 / 淘宝 / 得物 / 拼多多 / 抖音商城分享链接或口令…',
+              hintText: '粘贴京东 / 淘宝 / 小红书 / 得物 / 拼多多 / 抖音商城分享链接或口令…',
               hintStyle: TextStyle(fontSize: 12.5, color: c.inkTertiary),
               filled: true,
               fillColor: c.surfaceSubtle,

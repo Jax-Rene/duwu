@@ -252,12 +252,27 @@ void main() {
         detectEcommerceSharePlatform('【淘宝】￥AbC123DeF￥ 复制口令打开淘宝'),
         '淘宝',
       );
+      expect(
+        detectEcommerceSharePlatform(
+          '【小红书】MVT运动速干长袖 😆 38xkyiZe78L 😆 https://xhslink.com/m/4RFuNsUFlgm 点击链接或者复制本条信息打开【小红书app】查看 CZ3581',
+        ),
+        '小红书',
+      );
+      expect(
+        detectEcommerceSharePlatform('【小红书】MVT运动速干长袖 复制本条信息打开【小红书app】查看'),
+        '小红书',
+      );
+      expect(
+        detectEcommerceSharePlatform('【闲鱼】https://m.tb.cn/h.abc123 「富士X100VI」 点击链接直接打开'),
+        '闲鱼',
+      );
     });
 
     test('ignores ordinary non-shopping clipboard text', () {
       expect(detectEcommerceSharePlatform(''), isNull);
       expect(detectEcommerceSharePlatform('今天晚上去吃火锅'), isNull);
       expect(detectEcommerceSharePlatform('我昨天去了京东附近吃饭'), isNull);
+      expect(detectEcommerceSharePlatform('我今天在小红书看了一篇游记'), isNull);
       expect(detectEcommerceSharePlatform('https://example.com/blog/hello'), isNull);
     });
   });

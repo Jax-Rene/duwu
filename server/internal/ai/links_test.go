@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/duwu/server/internal/ai"
@@ -122,5 +123,250 @@ func TestParseEcommerceLinkDewuAndDouyinMall(t *testing.T) {
 	}
 	if res.ImageURL != "https://cdn.example.com/dunk.jpg" {
 		t.Fatalf("expected og:image extracted, got %q", res.ImageURL)
+	}
+}
+
+func TestParseEcommerceLinkXiaohongshuCSRShellAndGrounding(t *testing.T) {
+	// Mock Xiaohongshu Vue CSR shell page returning only generic <title>小红书</title>
+	pageSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<!doctype html><html><head><title>小红书</title><meta name="description" content="小红书 - 你的生活兴趣社区"/></head><body><div id="app"></div></body></html>`))
+	}))
+	defer pageSrv.Close()
+
+	var (
+		capturedPrompt string
+		sawSearchTool  bool
+	)
+	aiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if tools, ok := req["tools"].([]any); ok {
+			for _, tool := range tools {
+				if m, ok := tool.(map[string]any); ok && m["type"] == "google_search" {
+					sawSearchTool = true
+				}
+			}
+		}
+		if inputs, ok := req["input"].([]any); ok && len(inputs) > 0 {
+			if part, ok := inputs[0].(map[string]any); ok {
+				capturedPrompt, _ = part["text"].(string)
+			}
+		}
+
+		// Multi-step response: thought + google_search_call + google_search_result + model_output
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":     "link_xhs",
+			"status": "completed",
+			"steps": []map[string]any{
+				{
+					"type":    "thought",
+					"content": []map[string]any{{"type": "text", "text": "thinking"}},
+				},
+				{
+					"type":    "google_search_call",
+					"content": []map[string]any{{"type": "text", "text": "MVT运动速干长袖"}},
+				},
+				{
+					"type":    "google_search_result",
+					"content": []map[string]any{{"type": "text", "text": "lululemon Metal Vent Tech 长袖 680元"}},
+				},
+				{
+					"type": "model_output",
+					"content": []map[string]any{
+						{
+							"type": "text",
+							"text": `{"name":"lululemon MVT 运动速干长袖","brand":"lululemon","category":"穿戴","price":680,"platform":"小红书","room":"卧室","container":"衣柜","reason":"lululemon 经典无缝速干训练长袖"}`,
+						},
+					},
+				},
+			},
+		})
+	}))
+	defer aiSrv.Close()
+
+	svc := ai.NewService(t.TempDir(), t.TempDir())
+	_, _ = svc.SaveConfig(ai.Config{APIKey: "AIzaTestKey123456", BaseURL: aiSrv.URL})
+
+	shareCopy := "【小红书】MVT运动速干长袖 😆 38xkyiZe78L 😆 " + pageSrv.URL + " 点击链接或者复制本条信息打开【小红书app】查看 CZ3581"
+	res, err := svc.ParseEcommerceLink(context.Background(), shareCopy, false)
+	if err != nil {
+		t.Fatalf("parse xhs link failed: %v", err)
+	}
+	if !sawSearchTool {
+		t.Fatalf("expected google_search tool to be sent for CSR shell without price")
+	}
+	if !strings.Contains(capturedPrompt, "提取出的核心商品线索: MVT运动速干长袖") {
+		t.Fatalf("expected extracted title hint in prompt, got:\n%s", capturedPrompt)
+	}
+	if !strings.Contains(capturedPrompt, "小红书") {
+		t.Fatalf("expected platform 小红书 in prompt")
+	}
+	if strings.Contains(capturedPrompt, "标题: 小红书") {
+		t.Fatalf("generic CSR shell title should have been filtered out, got:\n%s", capturedPrompt)
+	}
+	if strings.Contains(capturedPrompt, "你的生活兴趣社区") {
+		t.Fatalf("generic CSR shell description should have been filtered out, got:\n%s", capturedPrompt)
+	}
+	if res.Name != "lululemon MVT 运动速干长袖" || res.Brand != "lululemon" || res.Category != "穿戴" || res.Price != 680 || res.Platform != "小红书" {
+		t.Fatalf("unexpected xhs parse result: %+v", res)
+	}
+	if !strings.Contains(res.Warning, "原链接未公开售价") {
+		t.Fatalf("expected reference price warning, got %q", res.Warning)
+	}
+}
+
+func TestParseEcommerceLinkGoogleSearchFallback(t *testing.T) {
+	var attempts []struct {
+		model     string
+		hasSearch bool
+	}
+	aiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		model, _ := req["model"].(string)
+		_, hasTools := req["tools"]
+		attempts = append(attempts, struct {
+			model     string
+			hasSearch bool
+		}{model: model, hasSearch: hasTools})
+
+		if hasTools {
+			http.Error(w, `{"error":"tools not supported"}`, http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":     "link_fb",
+			"status": "completed",
+			"steps": []map[string]any{
+				{
+					"type": "model_output",
+					"content": []map[string]any{
+						{
+							"type": "text",
+							"text": `{"name":"lululemon MVT 长袖","brand":"小红书","category":"穿戴","price":680,"platform":"小红书","reason":"经典训练速干长袖"}`,
+						},
+					},
+				},
+			},
+		})
+	}))
+	defer aiSrv.Close()
+
+	svc := ai.NewService(t.TempDir(), t.TempDir())
+	_, _ = svc.SaveConfig(ai.Config{APIKey: "AIzaTestKey123456", BaseURL: aiSrv.URL})
+
+	res, err := svc.ParseEcommerceLink(context.Background(), "【小红书】MVT运动速干长袖 复制本条信息打开【小红书app】查看 CZ3581", false)
+	if err != nil {
+		t.Fatalf("expected fallback without tools to succeed, got: %v", err)
+	}
+	if len(attempts) != 2 || !attempts[0].hasSearch || attempts[1].hasSearch || attempts[0].model != attempts[1].model {
+		t.Fatalf("expected search attempt followed by non-search retry on same model, got %+v", attempts)
+	}
+	// Verify platform name is sanitized out of brand field
+	if res.Brand != "自选" {
+		t.Fatalf("expected platform name brand to be sanitized to 自选, got %q", res.Brand)
+	}
+	if res.Room != "卧室" || res.Container != "衣柜" {
+		t.Fatalf("unexpected result room/container: %+v", res)
+	}
+}
+
+func TestParseEcommerceLinkShareCopyCluesAndJSONLD(t *testing.T) {
+	// 1. JSON-LD Product metadata suppresses google_search when title + price are present
+	ldPage := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<html><head><title>商品详情</title><script type="application/ld+json">{"@context":"https://schema.org","@type":"Product","name":"Salomon XT-6 越野跑鞋","brand":{"@type":"Brand","name":"Salomon"},"description":"经典城市机能跑鞋","image":["https://cdn.example.com/xt6.jpg"],"offers":{"@type":"Offer","price":"1298.00","priceCurrency":"CNY"}}</script></head><body>ok</body></html>`))
+	}))
+	defer ldPage.Close()
+
+	var (
+		capturedPrompts []string
+		sawToolsFlags   []bool
+	)
+	aiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		_, hasTools := req["tools"]
+		sawToolsFlags = append(sawToolsFlags, hasTools)
+		if inputs, ok := req["input"].([]any); ok && len(inputs) > 0 {
+			if part, ok := inputs[0].(map[string]any); ok {
+				p, _ := part["text"].(string)
+				capturedPrompts = append(capturedPrompts, p)
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":     "link_clue",
+			"status": "completed",
+			"steps": []map[string]any{
+				{
+					"type": "model_output",
+					"content": []map[string]any{
+						{
+							"type": "text",
+							"text": `{"name":"Salomon XT-6","brand":"Salomon","category":"穿戴","price":1298,"platform":"京东","reason":"经典越野跑鞋"}`,
+						},
+					},
+				},
+			},
+		})
+	}))
+	defer aiSrv.Close()
+
+	svc := ai.NewService(t.TempDir(), t.TempDir())
+	_, _ = svc.SaveConfig(ai.Config{APIKey: "AIzaTestKey123456", BaseURL: aiSrv.URL})
+
+	resLD, err := svc.ParseEcommerceLink(context.Background(), ldPage.URL, false)
+	if err != nil {
+		t.Fatalf("json-ld parse failed: %v", err)
+	}
+	if sawToolsFlags[0] {
+		t.Fatalf("expected google_search skipped when JSON-LD provides title and price")
+	}
+	if resLD.ImageURL != "https://cdn.example.com/xt6.jpg" {
+		t.Fatalf("expected json-ld image extracted, got %q", resLD.ImageURL)
+	}
+	if !strings.Contains(capturedPrompts[0], "标题: Salomon XT-6 越野跑鞋") || !strings.Contains(capturedPrompts[0], "品牌: Salomon") || !strings.Contains(capturedPrompts[0], "价格: 1298.00") {
+		t.Fatalf("expected JSON-LD metadata in prompt, got:\n%s", capturedPrompts[0])
+	}
+
+	// 2. Verify share-copy title clue stripping for Taobao, Douyin, and Xianyu
+	cases := []struct {
+		name     string
+		input    string
+		wantClue string
+	}{
+		{
+			name:     "taobao",
+			input:    "【淘宝】https://e.tb.cn/h.g8abc CZ3457 「索尼WH-1000XM5头戴式降噪耳机」 点击链接直接打开 或者 淘宝搜索直接打开",
+			wantClue: "提取出的核心商品线索: 索尼WH-1000XM5头戴式降噪耳机",
+		},
+		{
+			name:     "douyin",
+			input:    "8.92 复制打开抖音商城，看看【好物】https://v.douyin.com/iR123/",
+			wantClue: "提取出的核心商品线索: 好物",
+		},
+		{
+			name:     "xianyu",
+			input:    "【闲鱼】https://m.tb.cn/h.abc123 「出99新富士X100VI银色 国行在保 11390」 点击链接直接打开",
+			wantClue: "提取出的核心商品线索: 出99新富士X100VI银色 国行在保 11390",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			before := len(capturedPrompts)
+			_, err := svc.ParseEcommerceLink(context.Background(), tc.input, false)
+			if err != nil {
+				t.Fatalf("parse %s failed: %v", tc.name, err)
+			}
+			if len(capturedPrompts) <= before {
+				t.Fatalf("expected prompt captured for %s", tc.name)
+			}
+			gotPrompt := capturedPrompts[before]
+			if !strings.Contains(gotPrompt, tc.wantClue) {
+				t.Fatalf("for %s expected prompt to contain %q, got:\n%s", tc.name, tc.wantClue, gotPrompt)
+			}
+		})
 	}
 }

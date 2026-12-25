@@ -756,12 +756,26 @@ Center the die-cut sticker cleanly with generous 18%% empty margin on all four s
 }
 
 func extractOutputText(resp *interactionResponse) string {
+	if resp == nil || len(resp.Steps) == 0 {
+		return ""
+	}
+	// Walk backwards to collect the trailing consecutive model_output steps,
+	// matching the Interactions API output_text semantics when tool steps
+	// (e.g. google_search_call / google_search_result) precede final output.
+	end := len(resp.Steps) - 1
+	for end >= 0 && resp.Steps[end].Type != "model_output" {
+		end--
+	}
+	if end < 0 {
+		return ""
+	}
+	start := end
+	for start >= 0 && resp.Steps[start].Type == "model_output" {
+		start--
+	}
 	var parts []string
-	for _, st := range resp.Steps {
-		if st.Type != "model_output" {
-			continue
-		}
-		for _, c := range st.Content {
+	for i := start + 1; i <= end; i++ {
+		for _, c := range resp.Steps[i].Content {
 			if c.Type == "text" && c.Text != "" {
 				parts = append(parts, c.Text)
 			}

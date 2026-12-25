@@ -8,6 +8,7 @@ import '../../core/theme.dart';
 import '../../core/widgets.dart';
 import '../app_view_model.dart';
 import '../items/add_item_sheet.dart';
+import '../items/order_import_page.dart';
 import '../settings/settings_page.dart';
 
 final _reUrl = RegExp(r'https?://[^\s\u4e00-\u9fff「」【】<>"]+');
@@ -26,33 +27,7 @@ String _displayReasonWithoutUrl(String reason) {
 }
 
 String? _detectEcommercePlatform(String raw) {
-  final lower = raw.toLowerCase();
-  if (lower.contains('闲鱼') || lower.contains('goofish') || lower.contains('2.taobao')) {
-    return '闲鱼';
-  }
-  if (lower.contains('转转') || lower.contains('zhuanzhuan')) {
-    return '转转';
-  }
-  if (lower.contains('抖音') || lower.contains('douyin') || lower.contains('iesdouyin')) {
-    return '抖音';
-  }
-  if (lower.contains('京东') || lower.contains('jd.com') || lower.contains('3.cn')) {
-    return '京东';
-  }
-  if (lower.contains('淘宝') ||
-      lower.contains('天猫') ||
-      lower.contains('taobao') ||
-      lower.contains('tmall') ||
-      lower.contains('tb.cn')) {
-    return '淘宝';
-  }
-  if (lower.contains('拼多多') || lower.contains('yangkeduo') || lower.contains('pinduoduo')) {
-    return '拼多多';
-  }
-  if (_reUrl.hasMatch(raw)) {
-    return '电商';
-  }
-  return null;
+  return detectEcommerceSharePlatform(raw) ?? (_reUrl.hasMatch(raw) ? '电商' : null);
 }
 
 class WishPage extends StatefulWidget {
@@ -542,7 +517,7 @@ class _AddWishSheetBodyState extends State<_AddWishSheetBody> {
       final data = await Clipboard.getData('text/plain');
       raw = data?.text?.trim() ?? '';
       if (raw.isEmpty) {
-        setState(() => _notice = '剪贴板为空，请先去抖音/闲鱼/京东/淘宝/转转复制商品分享口令或链接');
+        setState(() => _notice = '剪贴板为空，请先去小红书/得物/抖音/闲鱼/京东/淘宝/转转复制商品分享口令或链接');
         return;
       }
     }
@@ -748,7 +723,7 @@ class _AddWishSheetBodyState extends State<_AddWishSheetBody> {
                   maxLines: 3,
                   style: TextStyle(fontSize: 13, color: c.ink),
                   decoration: InputDecoration(
-                    hintText: '粘贴抖音 / 闲鱼 / 京东 / 淘宝 / 转转分享口令或链接',
+                    hintText: '粘贴小红书 / 得物 / 抖音 / 闲鱼 / 京东 / 淘宝 / 转转分享口令或链接',
                     hintStyle: TextStyle(fontSize: 12.5, color: c.inkTertiary),
                     isDense: true,
                     border: InputBorder.none,
@@ -762,7 +737,7 @@ class _AddWishSheetBodyState extends State<_AddWishSheetBody> {
                     Text(
                       _platform.isNotEmpty
                           ? '已识别来源：$_platform'
-                          : '支持 抖音 · 闲鱼 · 京东 · 淘宝 · 转转',
+                          : '支持 小红书 · 得物 · 抖音 · 闲鱼 · 京东 · 淘宝 · 转转',
                       style: TextStyle(fontSize: 11.5, color: c.inkTertiary),
                     ),
                     const Spacer(),
