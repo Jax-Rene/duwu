@@ -61,6 +61,10 @@ class _HomeShellState extends State<HomeShell> {
 
   void _handleSharePayload(IncomingSharePayload payload) {
     if (!mounted) return;
+    if (const {'quick_add', 'search', 'wish', 'home', 'item'}
+        .contains(payload.type)) {
+      Navigator.of(context).popUntil((route) => route.isFirst);
+    }
     if (payload.type == 'quick_add') {
       setState(() => _index = 0);
       showAddItemSheet(context, widget.vm);
