@@ -104,20 +104,10 @@ class _HiddenItemsPageState extends State<HiddenItemsPage> {
 
         return Scaffold(
           backgroundColor: c.canvas,
-          floatingActionButton: SizedBox(
-            width: 52,
-            height: 52,
-            child: FloatingActionButton(
-              elevation: 3,
-              backgroundColor: c.actionBg,
-              foregroundColor: c.actionFg,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(16),
-              ),
-              onPressed: () =>
-                  showAddItemSheet(context, vm, initialHidden: true),
-              child: const Icon(Icons.add_rounded, size: 24),
-            ),
+          floatingActionButton: StickerAddButton(
+            tooltip: '添加隐藏物品',
+            onPressed: () =>
+                showAddItemSheet(context, vm, initialHidden: true),
           ),
           body: CustomScrollView(
             physics: const AlwaysScrollableScrollPhysics(

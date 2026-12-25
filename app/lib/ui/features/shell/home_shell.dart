@@ -216,25 +216,15 @@ class _HomeShellState extends State<HomeShell> {
       backgroundColor: c.canvas,
       body: IndexedStack(index: _index, children: pages),
       floatingActionButton: (_index == 0 || _index == 3)
-          ? SizedBox(
-              width: 52,
-              height: 52,
-              child: FloatingActionButton(
-                elevation: 3,
-                backgroundColor: c.actionBg,
-                foregroundColor: c.actionFg,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                onPressed: () {
-                  if (_index == 3) {
-                    showAddWishSheet(context, widget.vm);
-                  } else {
-                    showAddItemSheet(context, widget.vm);
-                  }
-                },
-                child: const Icon(Icons.add_rounded, size: 24),
-              ),
+          ? StickerAddButton(
+              tooltip: _index == 3 ? '添加心愿' : '添加物品',
+              onPressed: () {
+                if (_index == 3) {
+                  showAddWishSheet(context, widget.vm);
+                } else {
+                  showAddItemSheet(context, widget.vm);
+                }
+              },
             )
           : null,
       bottomNavigationBar: Container(
