@@ -123,7 +123,7 @@ class _WishPageState extends State<WishPage> {
               if (archived.isNotEmpty)
                 SliverToBoxAdapter(
                   child: Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 8, 20, 108),
+                    padding: const EdgeInsets.fromLTRB(20, 8, 20, 124),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -171,7 +171,7 @@ class _WishPageState extends State<WishPage> {
                   ),
                 )
               else
-                const SliverToBoxAdapter(child: SizedBox(height: 92)),
+                const SliverToBoxAdapter(child: SizedBox(height: 118)),
             ],
           ],
         );

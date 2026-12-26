@@ -208,7 +208,7 @@ class _StatsPageState extends State<StatsPage> {
               ),
             ),
             SliverPadding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 108),
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 124),
               sliver: SliverList.list(
                 children: [
                   Row(

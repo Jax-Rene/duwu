@@ -63,7 +63,7 @@ class SpacesPage extends StatelessWidget {
               )
             else
               SliverPadding(
-                padding: const EdgeInsets.fromLTRB(20, 4, 20, 108),
+                padding: const EdgeInsets.fromLTRB(20, 4, 20, 124),
                 sliver: SliverList.separated(
                   itemCount: rooms.length,
                   separatorBuilder: (_, _) => const SizedBox(height: 10),

@@ -293,86 +293,221 @@ class SheetHandle extends StatelessWidget {
   }
 }
 
-/// Tactile die-cut peel-corner vinyl sticker FAB matching Duwu's hand-drawn
-/// gouache sticker aesthetic (thick white die-cut rim, subtle hand-placed tilt,
-/// cel-shaded archival ink & celadon-sage "+" artwork, and spring press-flat
-/// micro-interaction).
-class StickerAddButton extends StatefulWidget {
-  const StickerAddButton({
+/// Translucent Liquid Glass container with real backdrop blur, subtle directional
+/// sheen, specular top-edge refraction rim, and feathered dual-layer shadow.
+class LiquidGlassSurface extends StatelessWidget {
+  const LiquidGlassSurface({
     super.key,
-    required this.onPressed,
-    this.tooltip = '添加物品',
-    this.size = 62,
+    required this.child,
+    this.borderRadius = 29,
+    this.padding,
+    this.blurSigma = 22,
+    this.isCircle = false,
   });
 
-  final VoidCallback onPressed;
-  final String tooltip;
-  final double size;
+  final Widget child;
+  final double borderRadius;
+  final EdgeInsetsGeometry? padding;
+  final double blurSigma;
+  final bool isCircle;
 
   @override
-  State<StickerAddButton> createState() => _StickerAddButtonState();
+  Widget build(BuildContext context) {
+    final c = context.g;
+    final dark = c.isDark;
+    final br = isCircle
+        ? BorderRadius.circular(999)
+        : BorderRadius.circular(borderRadius);
+
+    return Container(
+      decoration: BoxDecoration(
+        borderRadius: br,
+        boxShadow: dark
+            ? const [
+                BoxShadow(
+                  color: Color(0x88000000),
+                  blurRadius: 28,
+                  offset: Offset(0, 12),
+                ),
+                BoxShadow(
+                  color: Color(0x4D000000),
+                  blurRadius: 8,
+                  offset: Offset(0, 2),
+                ),
+              ]
+            : const [
+                BoxShadow(
+                  color: Color(0x1C171715),
+                  blurRadius: 24,
+                  offset: Offset(0, 10),
+                ),
+                BoxShadow(
+                  color: Color(0x0D171715),
+                  blurRadius: 6,
+                  offset: Offset(0, 2),
+                ),
+              ],
+      ),
+      child: ClipRRect(
+        borderRadius: br,
+        child: BackdropFilter(
+          filter: ui.ImageFilter.blur(sigmaX: blurSigma, sigmaY: blurSigma),
+          child: CustomPaint(
+            foregroundPainter: _LiquidGlassRimPainter(
+              radius: isCircle ? -1 : borderRadius,
+              dark: dark,
+            ),
+            child: Container(
+              padding: padding,
+              decoration: BoxDecoration(
+                borderRadius: br,
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: dark
+                      ? const [Color(0xC8242429), Color(0xBE17171B)]
+                      : const [Color(0xCCFFFFFF), Color(0xB8F7F7F4)],
+                ),
+              ),
+              child: child,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
-class _StickerAddButtonState extends State<StickerAddButton>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller;
+class _LiquidGlassRimPainter extends CustomPainter {
+  const _LiquidGlassRimPainter({required this.radius, required this.dark});
+
+  final double radius;
+  final bool dark;
 
   @override
-  void initState() {
-    super.initState();
-    _controller = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 110),
-      reverseDuration: const Duration(milliseconds: 240),
+  void paint(Canvas canvas, Size size) {
+    final rect = Offset.zero & size;
+    final r = radius < 0 ? math.min(size.width, size.height) / 2 : radius;
+    final rrect = RRect.fromRectAndRadius(rect.deflate(0.5), Radius.circular(r));
+
+    // Outer subtle defining hairline
+    canvas.drawRRect(
+      rrect,
+      Paint()
+        ..color = dark
+            ? Colors.white.withValues(alpha: 0.11)
+            : const Color(0x14171715)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.9,
+    );
+
+    // Top-left to bottom-right specular refraction sheen
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(rect.deflate(1.0), Radius.circular(math.max(0, r - 0.5))),
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: dark
+              ? [
+                  Colors.white.withValues(alpha: 0.24),
+                  Colors.white.withValues(alpha: 0.04),
+                  Colors.white.withValues(alpha: 0.10),
+                ]
+              : [
+                  Colors.white.withValues(alpha: 0.96),
+                  Colors.white.withValues(alpha: 0.22),
+                  Colors.white.withValues(alpha: 0.55),
+                ],
+          stops: const [0.0, 0.52, 1.0],
+        ).createShader(rect)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.0,
     );
   }
 
   @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
+  bool shouldRepaint(covariant _LiquidGlassRimPainter old) =>
+      old.radius != radius || old.dark != dark;
+}
 
-  void _handleTapDown(TapDownDetails _) {
-    _controller.animateTo(1.0, curve: Curves.easeOutCubic);
-  }
+/// Action entry displayed inside [LiquidGlassSpeedDialOverlay].
+class LiquidGlassActionItem {
+  const LiquidGlassActionItem({
+    required this.icon,
+    required this.label,
+    required this.subtitle,
+    required this.onTap,
+    this.primary = false,
+  });
 
-  void _handleTapUp(TapUpDetails _) {
-    _controller.animateBack(0.0, curve: Curves.easeOutBack);
-  }
+  final IconData icon;
+  final String label;
+  final String subtitle;
+  final VoidCallback onTap;
+  final bool primary;
+}
 
-  void _handleTapCancel() {
-    _controller.animateBack(0.0, curve: Curves.easeOutCubic);
-  }
+/// Detached circular Liquid Glass "+" button with tactile press compression
+/// and smooth 45-degree spring rotation to "×" when [isOpen] is true.
+class LiquidGlassAddButton extends StatefulWidget {
+  const LiquidGlassAddButton({
+    super.key,
+    required this.onPressed,
+    this.isOpen = false,
+    this.tooltip = '添加物品',
+    this.size = 58,
+  });
 
-  void _handleTap() {
-    HapticFeedback.lightImpact();
-    widget.onPressed();
-  }
+  final VoidCallback onPressed;
+  final bool isOpen;
+  final String tooltip;
+  final double size;
+
+  @override
+  State<LiquidGlassAddButton> createState() => _LiquidGlassAddButtonState();
+}
+
+class _LiquidGlassAddButtonState extends State<LiquidGlassAddButton> {
+  bool _pressed = false;
 
   @override
   Widget build(BuildContext context) {
-    final isDark = context.g.isDark;
+    final c = context.g;
     return Semantics(
       button: true,
-      label: widget.tooltip,
+      label: widget.isOpen ? '关闭菜单' : widget.tooltip,
       child: Tooltip(
-        message: widget.tooltip,
+        message: widget.isOpen ? '关闭' : widget.tooltip,
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
-          onTapDown: _handleTapDown,
-          onTapUp: _handleTapUp,
-          onTapCancel: _handleTapCancel,
-          onTap: _handleTap,
-          child: SizedBox(
-            width: widget.size,
-            height: widget.size,
-            child: AnimatedBuilder(
-              animation: _controller,
-              builder: (context, _) => CustomPaint(
-                painter: StickerAddPainter(
-                  isDark: isDark,
-                  pressT: _controller.value,
+          onTapDown: (_) => setState(() => _pressed = true),
+          onTapUp: (_) => setState(() => _pressed = false),
+          onTapCancel: () => setState(() => _pressed = false),
+          onTap: () {
+            HapticFeedback.lightImpact();
+            widget.onPressed();
+          },
+          child: AnimatedScale(
+            scale: _pressed ? 0.90 : 1.0,
+            duration: Duration(milliseconds: _pressed ? 100 : 240),
+            curve: _pressed ? Curves.easeOutCubic : Curves.easeOutBack,
+            child: SizedBox(
+              width: widget.size,
+              height: widget.size,
+              child: LiquidGlassSurface(
+                isCircle: true,
+                child: Center(
+                  child: AnimatedRotation(
+                    turns: widget.isOpen ? 0.125 : 0.0, // 45 deg
+                    duration: const Duration(milliseconds: 300),
+                    curve: Curves.easeOutBack,
+                    child: Icon(
+                      Icons.add_rounded,
+                      size: 25,
+                      color: c.ink,
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -383,302 +518,239 @@ class _StickerAddButtonState extends State<StickerAddButton>
   }
 }
 
-/// Custom painter for [StickerAddButton] using a normalized 100×100 coordinate
-/// space so the die-cut vinyl border, peeled corner, and hand-drawn "+" scale
-/// crisply at any device pixel ratio.
-class StickerAddPainter extends CustomPainter {
-  const StickerAddPainter({
-    required this.isDark,
-    this.pressT = 0.0,
+/// Frosted scrim + staggered spring-animated Liquid Glass action pills that fan
+/// upward cleanly above [LiquidGlassAddButton].
+class LiquidGlassSpeedDialOverlay extends StatefulWidget {
+  const LiquidGlassSpeedDialOverlay({
+    super.key,
+    required this.isOpen,
+    required this.actions,
+    required this.onDismiss,
+    this.bottomOffset = 94,
+    this.rightOffset = 16,
   });
 
-  final bool isDark;
-  final double pressT;
+  final bool isOpen;
+  final List<LiquidGlassActionItem> actions;
+  final VoidCallback onDismiss;
+  final double bottomOffset;
+  final double rightOffset;
 
-  static Path _buildOrganicPlus(Offset c) {
-    final cx = c.dx;
-    final cy = c.dy;
-    const w = 4.6;
-    const r = 17.2;
-    const cr = 4.2;
-    const f = 2.6;
+  @override
+  State<LiquidGlassSpeedDialOverlay> createState() =>
+      _LiquidGlassSpeedDialOverlayState();
+}
 
-    return Path()
-      ..moveTo(cx - w, cy - w - f)
-      ..lineTo(cx - w, cy - r + cr)
-      ..quadraticBezierTo(cx - w, cy - r, cx - w + cr, cy - r)
-      ..quadraticBezierTo(cx, cy - r - 0.5, cx + w - cr, cy - r)
-      ..quadraticBezierTo(cx + w, cy - r, cx + w, cy - r + cr)
-      ..lineTo(cx + w, cy - w - f)
-      ..quadraticBezierTo(cx + w, cy - w, cx + w + f, cy - w)
-      ..lineTo(cx + r - cr, cy - w)
-      ..quadraticBezierTo(cx + r, cy - w, cx + r, cy - w + cr)
-      ..quadraticBezierTo(cx + r + 0.5, cy, cx + r, cy + w - cr)
-      ..quadraticBezierTo(cx + r, cy + w, cx + r - cr, cy + w)
-      ..lineTo(cx + w + f, cy + w)
-      ..quadraticBezierTo(cx + w, cy + w, cx + w, cy + w + f)
-      ..lineTo(cx + w, cy + r - cr)
-      ..quadraticBezierTo(cx + w, cy + r, cx + w - cr, cy + r)
-      ..quadraticBezierTo(cx, cy + r + 0.5, cx - w + cr, cy + r)
-      ..quadraticBezierTo(cx - w, cy + r, cx - w, cy + r - cr)
-      ..lineTo(cx - w, cy + w + f)
-      ..quadraticBezierTo(cx - w, cy + w, cx - w - f, cy + w)
-      ..lineTo(cx - r + cr, cy + w)
-      ..quadraticBezierTo(cx - r, cy + w, cx - r, cy + w - cr)
-      ..quadraticBezierTo(cx - r - 0.5, cy, cx - r, cy - w + cr)
-      ..quadraticBezierTo(cx - r, cy - w, cx - r + cr, cy - w)
-      ..lineTo(cx - w - f, cy - w)
-      ..quadraticBezierTo(cx - w, cy - w, cx - w, cy - w - f)
-      ..close();
+class _LiquidGlassSpeedDialOverlayState
+    extends State<LiquidGlassSpeedDialOverlay>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 320),
+      reverseDuration: const Duration(milliseconds: 190),
+      value: widget.isOpen ? 1.0 : 0.0,
+    );
   }
 
-  /// Intersects the diagonal peel fold `x + y = foldSum` with the bottom-right
-  /// rounded corner of `[outerMin, outerMax]` (`radius = cornerR`) so the curled
-  /// peel flap aligns seamlessly with the outer sticker edge at every frame.
-  static (Offset, Offset) _peelEdgeIntersections({
-    required double outerMax,
-    required double cornerR,
-    required double foldSum,
-  }) {
-    final centerCoord = outerMax - cornerR;
-    final d = foldSum - 2 * centerCoord;
-    if (d <= cornerR) {
-      final sideCoord = foldSum - outerMax;
-      return (Offset(outerMax, sideCoord), Offset(sideCoord, outerMax));
+  @override
+  void didUpdateWidget(covariant LiquidGlassSpeedDialOverlay oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.isOpen != oldWidget.isOpen) {
+      if (widget.isOpen) {
+        _ctrl.forward();
+      } else {
+        _ctrl.reverse();
+      }
     }
-    final disc = math.max(0.0, 2 * cornerR * cornerR - d * d);
-    final root = math.sqrt(disc);
-    final hi = centerCoord + (d + root) / 2.0;
-    final lo = centerCoord + (d - root) / 2.0;
-    return (Offset(hi, lo), Offset(lo, hi));
   }
 
   @override
-  void paint(Canvas canvas, Size size) {
-    final t = pressT.clamp(0.0, 1.0);
-    final sx = size.width / 100.0;
-    final sy = size.height / 100.0;
-    canvas.save();
-    canvas.scale(sx, sy);
-
-    // Allow subtle elastic spring overshoot on scale & tilt while clamping
-    // geometry/blur values to [0, 1].
-    final scale = ui.lerpDouble(1.0, 0.935, pressT)!.clamp(0.88, 1.04);
-    final tilt = ui.lerpDouble(-0.072, -0.022, pressT)!;
-    final peelDepth = ui.lerpDouble(23.5, 16.5, t)!;
-
-    canvas.translate(50, 50);
-    canvas.scale(scale);
-    canvas.rotate(tilt);
-    canvas.translate(-50, -50);
-
-    const outerMin = 11.5;
-    const outerMax = 88.5;
-    const cornerR = 26.0;
-    final foldSum = 2 * outerMax - peelDepth;
-
-    final (pTopRight, pBottomLeft) = _peelEdgeIntersections(
-      outerMax: outerMax,
-      cornerR: cornerR,
-      foldSum: foldSum,
-    );
-
-    final fullOuter = Path()
-      ..addRRect(
-        RRect.fromLTRBR(
-          outerMin,
-          outerMin,
-          outerMax,
-          outerMax,
-          const Radius.circular(cornerR),
-        ),
-      );
-    final peelCut = Path()
-      ..moveTo(outerMax + 6, foldSum - (outerMax + 6))
-      ..lineTo(foldSum - (outerMax + 6), outerMax + 6)
-      ..lineTo(outerMax + 6, outerMax + 6)
-      ..close();
-    final stickerOuter =
-        Path.combine(PathOperation.difference, fullOuter, peelCut);
-
-    // 1. Multi-layer tactile peel-and-stick drop shadow
-    final liftY = ui.lerpDouble(5.4, 2.2, t)!;
-    final liftBlur = ui.lerpDouble(5.5, 2.6, t)!;
-    final contactY = ui.lerpDouble(1.8, 0.8, t)!;
-    final shadowBase = isDark ? Colors.black : const Color(0xFF1A221E);
-
-    canvas.drawPath(
-      stickerOuter.shift(Offset(0.7, liftY)),
-      Paint()
-        ..color = shadowBase.withValues(alpha: isDark ? 0.58 : 0.17)
-        ..maskFilter = MaskFilter.blur(BlurStyle.normal, liftBlur),
-    );
-    canvas.drawPath(
-      stickerOuter.shift(Offset(0.2, contactY)),
-      Paint()
-        ..color = shadowBase.withValues(alpha: isDark ? 0.36 : 0.11)
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 1.5),
-    );
-
-    // 2. Thick crisp pure-white die-cut vinyl backing
-    canvas.drawPath(stickerOuter, Paint()..color = const Color(0xFFFFFFFF));
-
-    // Curled-up corner flap geometry aligned exactly to [pTopRight] & [pBottomLeft]
-    final midDiag = Offset(
-      (pTopRight.dx + pBottomLeft.dx) / 2.0,
-      (pTopRight.dy + pBottomLeft.dy) / 2.0,
-    );
-    final curlDepth = (pTopRight.dx - pBottomLeft.dx) * 0.44;
-    final flapApex = Offset(
-      midDiag.dx - curlDepth * 0.72,
-      midDiag.dy - curlDepth * 0.72,
-    );
-    final flapPath = Path()
-      ..moveTo(pTopRight.dx, pTopRight.dy)
-      ..lineTo(pBottomLeft.dx, pBottomLeft.dy)
-      ..quadraticBezierTo(
-        pBottomLeft.dx + (flapApex.dx - pBottomLeft.dx) * 0.16,
-        flapApex.dy + (pBottomLeft.dy - flapApex.dy) * 0.24,
-        flapApex.dx,
-        flapApex.dy,
-      )
-      ..quadraticBezierTo(
-        flapApex.dx + (pTopRight.dx - flapApex.dx) * 0.24,
-        pTopRight.dy + (flapApex.dy - pTopRight.dy) * 0.16,
-        pTopRight.dx,
-        pTopRight.dy,
-      )
-      ..close();
-
-    // 3. Hand-inked cel-shaded gouache artwork clipped cleanly inside vinyl rim
-    canvas.save();
-    canvas.clipPath(stickerOuter);
-
-    final innerPath = Path()
-      ..addRRect(
-        RRect.fromLTRBR(
-          19.0,
-          19.0,
-          81.0,
-          81.0,
-          const Radius.circular(18.5),
-        ),
-      );
-
-    // Warm matte archival charcoal gouache body
-    canvas.drawPath(innerPath, Paint()..color = const Color(0xFF252522));
-
-    canvas.save();
-    canvas.clipPath(innerPath);
-    // Top-left cel-shaded gouache highlight rim
-    canvas.drawPath(
-      Path.combine(
-        PathOperation.difference,
-        innerPath,
-        innerPath.shift(const Offset(3.0, 3.0)),
-      ),
-      Paint()..color = const Color(0xFF3E3E39),
-    );
-    // Bottom-right subtle cel-shaded depth
-    canvas.drawPath(
-      Path.combine(
-        PathOperation.difference,
-        innerPath,
-        innerPath.shift(const Offset(-2.5, -2.5)),
-      ),
-      Paint()..color = const Color(0xFF191917),
-    );
-    // Delicate top-left hand-drawn gouache specular dash
-    final cornerHighlight = Path()
-      ..moveTo(25.5, 31.5)
-      ..quadraticBezierTo(25.5, 25.5, 31.5, 25.5);
-    canvas.drawPath(
-      cornerHighlight,
-      Paint()
-        ..color = const Color(0x52FAF8F3)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.4
-        ..strokeCap = StrokeCap.round,
-    );
-    // Subtle vinyl diagonal sheen
-    final gloss = Path()
-      ..moveTo(14, 42)
-      ..lineTo(72, 12)
-      ..lineTo(83, 24)
-      ..lineTo(25, 54)
-      ..close();
-    canvas.drawPath(
-      gloss,
-      Paint()..color = Colors.white.withValues(alpha: 0.055),
-    );
-    canvas.restore();
-
-    // Crisp dark hand-inked outline around the gouache block
-    canvas.drawPath(
-      innerPath,
-      Paint()
-        ..color = const Color(0xFF151513)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.9
-        ..strokeJoin = StrokeJoin.round,
-    );
-
-    // Plump hand-drawn "+" with celadon-sage 3D offset accent
-    canvas.drawPath(
-      _buildOrganicPlus(const Offset(51.4, 51.6)),
-      Paint()..color = const Color(0xFF5D8B79),
-    );
-    canvas.drawPath(
-      _buildOrganicPlus(const Offset(49.2, 49.0)),
-      Paint()..color = const Color(0xFFFAF8F3),
-    );
-
-    // Cast shadow onto the sticker surface underneath the curled peel corner
-    canvas.drawPath(
-      flapPath.shift(const Offset(-2.4, -2.4)),
-      Paint()
-        ..color = Color.fromRGBO(18, 22, 20, ui.lerpDouble(0.32, 0.18, t)!)
-        ..maskFilter = MaskFilter.blur(
-          BlurStyle.normal,
-          ui.lerpDouble(3.0, 1.8, t)!,
-        ),
-    );
-    canvas.restore();
-
-    // 4. Crisp subtle vinyl cut hairline around entire sticker edge
-    canvas.drawPath(
-      stickerOuter,
-      Paint()
-        ..color = isDark ? const Color(0x40FFFFFF) : const Color(0x2B2C302B)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.1
-        ..strokeJoin = StrokeJoin.round,
-    );
-
-    // 5. Curled-up matte vinyl peel corner flap
-    final flapBounds = flapPath.getBounds();
-    canvas.drawPath(
-      flapPath,
-      Paint()
-        ..shader = const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [Color(0xFFFFFFFF), Color(0xFFE6E2D7)],
-        ).createShader(flapBounds),
-    );
-    canvas.drawPath(
-      flapPath,
-      Paint()
-        ..color = isDark ? const Color(0x52FFFFFF) : const Color(0x3D2C302B)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.1
-        ..strokeJoin = StrokeJoin.round,
-    );
-
-    canvas.restore();
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
   }
 
   @override
-  bool shouldRepaint(covariant StickerAddPainter oldDelegate) =>
-      oldDelegate.isDark != isDark || oldDelegate.pressT != pressT;
+  Widget build(BuildContext context) {
+    final c = context.g;
+    return AnimatedBuilder(
+      animation: _ctrl,
+      builder: (context, _) {
+        final v = _ctrl.value;
+        if (v <= 0.001 && !widget.isOpen) {
+          return const IgnorePointer(child: SizedBox.shrink());
+        }
+        final scrimAlpha = (v * 0.72).clamp(0.0, 0.72);
+        final blur = (v * 6.0).clamp(0.0, 6.0);
+
+        return SizedBox.expand(
+          child: Stack(
+            children: [
+              // Frosted dismiss scrim
+              Positioned.fill(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: widget.onDismiss,
+                  child: BackdropFilter(
+                    filter: ui.ImageFilter.blur(sigmaX: blur, sigmaY: blur),
+                    child: ColoredBox(
+                      color: c.canvas.withValues(alpha: scrimAlpha),
+                    ),
+                  ),
+                ),
+              ),
+
+              // Staggered spring action pills anchored above the "+" button
+              Positioned(
+                right: widget.rightOffset,
+                bottom: widget.bottomOffset,
+                child: IgnorePointer(
+                  ignoring: !widget.isOpen,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      for (var i = 0; i < widget.actions.length; i++)
+                        _buildStaggeredPill(
+                          c,
+                          widget.actions[i],
+                          indexFromBottom: widget.actions.length - 1 - i,
+                          total: widget.actions.length,
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildStaggeredPill(
+    DuwuColors c,
+    LiquidGlassActionItem item, {
+    required int indexFromBottom,
+    required int total,
+  }) {
+    final start = (indexFromBottom * 0.11).clamp(0.0, 0.45);
+    final end = (start + 0.58).clamp(start + 0.1, 1.0);
+    final t = Curves.easeOutBack.transform(
+      ((_ctrl.value - start) / (end - start)).clamp(0.0, 1.0),
+    );
+    final opacity =
+        ((_ctrl.value - start) / ((end - start) * 0.65)).clamp(0.0, 1.0);
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: Opacity(
+        opacity: opacity,
+        child: Transform.translate(
+          offset: Offset(0, (1.0 - t) * 20),
+          child: Transform.scale(
+            scale: 0.86 + t * 0.14,
+            alignment: Alignment.centerRight,
+            child: _LiquidGlassActionPill(
+              item: item,
+              onTap: () {
+                HapticFeedback.lightImpact();
+                widget.onDismiss();
+                item.onTap();
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _LiquidGlassActionPill extends StatefulWidget {
+  const _LiquidGlassActionPill({
+    required this.item,
+    required this.onTap,
+  });
+
+  final LiquidGlassActionItem item;
+  final VoidCallback onTap;
+
+  @override
+  State<_LiquidGlassActionPill> createState() => _LiquidGlassActionPillState();
+}
+
+class _LiquidGlassActionPillState extends State<_LiquidGlassActionPill> {
+  bool _pressed = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.g;
+    final item = widget.item;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTapDown: (_) => setState(() => _pressed = true),
+      onTapUp: (_) => setState(() => _pressed = false),
+      onTapCancel: () => setState(() => _pressed = false),
+      onTap: widget.onTap,
+      child: AnimatedScale(
+        scale: _pressed ? 0.94 : 1.0,
+        duration: const Duration(milliseconds: 120),
+        curve: Curves.easeOutCubic,
+        child: LiquidGlassSurface(
+          borderRadius: 18,
+          blurSigma: 20,
+          padding: const EdgeInsets.fromLTRB(12, 10, 16, 10),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: item.primary ? c.actionBg : c.surfaceSubtle,
+                  borderRadius: BorderRadius.circular(11),
+                ),
+                alignment: Alignment.center,
+                child: Icon(
+                  item.icon,
+                  size: 18,
+                  color: item.primary ? c.actionFg : c.ink,
+                ),
+              ),
+              const SizedBox(width: 11),
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    item.label,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                      color: c.ink,
+                      height: 1.2,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    item.subtitle,
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: c.inkTertiary,
+                      height: 1.2,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }

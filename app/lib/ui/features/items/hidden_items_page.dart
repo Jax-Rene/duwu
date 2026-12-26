@@ -1,5 +1,8 @@
+import 'dart:io';
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../../../domain/models/item.dart';
 import '../../core/formatters.dart';
@@ -8,6 +11,7 @@ import '../../core/widgets.dart';
 import '../app_view_model.dart';
 import 'add_item_sheet.dart';
 import 'item_detail_page.dart';
+import 'order_import_page.dart';
 
 class HiddenItemsPage extends StatefulWidget {
   const HiddenItemsPage({super.key, required this.vm});
@@ -22,6 +26,7 @@ class _HiddenItemsPageState extends State<HiddenItemsPage> {
   StatusScope _scope = StatusScope.active;
   String _category = '全部';
   bool _searching = false;
+  bool _dialOpen = false;
   String _searchQuery = '';
   final _searchCtrl = TextEditingController();
 
@@ -87,6 +92,59 @@ class _HiddenItemsPageState extends State<HiddenItemsPage> {
     );
   }
 
+  Future<void> _pickAndAddHidden(ImageSource source) async {
+    final picker = ImagePicker();
+    final xfile = await picker.pickImage(
+      source: source,
+      maxWidth: 1600,
+      imageQuality: 88,
+    );
+    if (xfile == null || !mounted) return;
+    showAddItemSheet(
+      context,
+      widget.vm,
+      initialPhotoFile: File(xfile.path),
+      initialHidden: true,
+    );
+  }
+
+  List<LiquidGlassActionItem> _buildHiddenDialActions() {
+    return [
+      LiquidGlassActionItem(
+        icon: Icons.edit_outlined,
+        label: '手动记一物',
+        subtitle: '直接记入隐藏物件',
+        onTap: () => showAddItemSheet(context, widget.vm, initialHidden: true),
+      ),
+      LiquidGlassActionItem(
+        icon: Icons.link_rounded,
+        label: '电商链接导入',
+        subtitle: '小红书 / 淘宝 / 京东 / 闲鱼',
+        onTap: () => Navigator.of(context).push(
+          CupertinoPageRoute(
+            builder: (_) => OrderImportPage(
+              vm: widget.vm,
+              initialHidden: true,
+            ),
+          ),
+        ),
+      ),
+      LiquidGlassActionItem(
+        icon: Icons.photo_library_outlined,
+        label: '相册图片识别',
+        subtitle: '选图自动识物',
+        onTap: () => _pickAndAddHidden(ImageSource.gallery),
+      ),
+      LiquidGlassActionItem(
+        icon: Icons.photo_camera_outlined,
+        label: '拍照识物手绘',
+        subtitle: '一键生成手绘贴纸',
+        primary: true,
+        onTap: () => _pickAndAddHidden(ImageSource.camera),
+      ),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = context.g;
@@ -102,14 +160,19 @@ class _HiddenItemsPageState extends State<HiddenItemsPage> {
         }
         final items = _filtered(hiddenAll);
 
-        return Scaffold(
-          backgroundColor: c.canvas,
-          floatingActionButton: StickerAddButton(
-            tooltip: '添加隐藏物品',
-            onPressed: () =>
-                showAddItemSheet(context, vm, initialHidden: true),
-          ),
-          body: CustomScrollView(
+        final bottomPad = MediaQuery.paddingOf(context).bottom;
+        final fabBottom = bottomPad + 16.0;
+
+        return PopScope(
+          canPop: !_dialOpen,
+          onPopInvokedWithResult: (didPop, _) {
+            if (!didPop && _dialOpen) setState(() => _dialOpen = false);
+          },
+          child: Scaffold(
+            backgroundColor: c.canvas,
+            body: Stack(
+              children: [
+                CustomScrollView(
             physics: const AlwaysScrollableScrollPhysics(
               parent: BouncingScrollPhysics(),
             ),
@@ -300,7 +363,7 @@ class _HiddenItemsPageState extends State<HiddenItemsPage> {
                 )
               else if (vm.gridLayout)
                 SliverPadding(
-                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 108),
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 116),
                   sliver: SliverGrid(
                     gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
                       crossAxisCount: 2,
@@ -320,7 +383,7 @@ class _HiddenItemsPageState extends State<HiddenItemsPage> {
                 )
               else
                 SliverPadding(
-                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 108),
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 116),
                   sliver: SliverToBoxAdapter(
                     child: HairlineCard(
                       radius: 20,
@@ -338,9 +401,30 @@ class _HiddenItemsPageState extends State<HiddenItemsPage> {
                     ),
                   ),
                 ),
-            ],
-          ),
-        );
+              ],
+            ),
+            Positioned.fill(
+              child: LiquidGlassSpeedDialOverlay(
+                isOpen: _dialOpen,
+                actions: _buildHiddenDialActions(),
+                onDismiss: () => setState(() => _dialOpen = false),
+                bottomOffset: fabBottom + 68,
+                rightOffset: 16,
+              ),
+            ),
+            Positioned(
+              right: 16,
+              bottom: fabBottom,
+              child: LiquidGlassAddButton(
+                isOpen: _dialOpen,
+                tooltip: '添加隐藏物品',
+                onPressed: () => setState(() => _dialOpen = !_dialOpen),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
       },
     );
   }

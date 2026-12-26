@@ -12,7 +12,6 @@ import '../settings/settings_page.dart';
 import '../share/share_poster_page.dart';
 import 'hidden_items_page.dart';
 import 'item_detail_page.dart';
-import 'order_import_page.dart';
 
 class ItemsPage extends StatefulWidget {
   const ItemsPage({
@@ -317,7 +316,7 @@ class _ItemsPageState extends State<ItemsPage> {
                 )
               else if (vm.gridLayout)
                 SliverPadding(
-                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 108),
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 124),
                   sliver: SliverGrid(
                     gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
                       crossAxisCount: 2,
@@ -337,7 +336,7 @@ class _ItemsPageState extends State<ItemsPage> {
                 )
               else
                 SliverPadding(
-                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 108),
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 124),
                   sliver: SliverToBoxAdapter(
                     child: HairlineCard(
                       radius: 20,
@@ -386,16 +385,6 @@ class _ItemsPageState extends State<ItemsPage> {
           ),
         ),
         const Spacer(),
-        IconButton(
-          icon: Icon(Icons.link_rounded, size: 20, color: c.inkSecondary),
-          visualDensity: VisualDensity.compact,
-          onPressed: () => Navigator.of(context).push(
-            CupertinoPageRoute(
-              builder: (_) => OrderImportPage(vm: vm),
-            ),
-          ),
-          tooltip: '电商链接导入',
-        ),
         IconButton(
           icon: Icon(Icons.search_rounded, size: 21, color: c.inkSecondary),
           visualDensity: VisualDensity.compact,
