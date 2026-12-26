@@ -302,7 +302,7 @@ class LiquidGlassSurface extends StatelessWidget {
     required this.child,
     this.borderRadius = 29,
     this.padding,
-    this.blurSigma = 16,
+    this.blurSigma = 20,
     this.isCircle = false,
     this.prominent = false,
   });
@@ -336,11 +336,11 @@ class LiquidGlassSurface extends StatelessWidget {
     final List<Color> bodyColors;
     if (prominent) {
       bodyColors = dark
-          ? const [Color(0x942A2C34), Color(0x801B1D24), Color(0x8C24262E)]
+          ? const [Color(0xCC1E1F24), Color(0xD416171B), Color(0xDA111216)]
           : const [Color(0xB4FFFFFF), Color(0x86FAFBF8), Color(0xA0FFFFFF)];
     } else {
       bodyColors = dark
-          ? const [Color(0x2EFFFFFF), Color(0x3014161C), Color(0x22FFFFFF)]
+          ? const [Color(0x7423242A), Color(0x7E17181C), Color(0x86111216)]
           : const [Color(0x66FFFFFF), Color(0x28FFFFFF), Color(0x44FFFFFF)];
     }
 
@@ -371,8 +371,8 @@ class LiquidGlassSurface extends StatelessWidget {
               decoration: BoxDecoration(
                 borderRadius: br,
                 gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
+                  begin: dark ? Alignment.topCenter : Alignment.topLeft,
+                  end: dark ? Alignment.bottomCenter : Alignment.bottomRight,
                   colors: bodyColors,
                   stops: const [0.0, 0.50, 1.0],
                 ),
@@ -412,18 +412,18 @@ class _LiquidGlassOuterShadowPainter extends CustomPainter {
     canvas.clipPath(outsideOnly);
 
     canvas.drawPath(
-      shape.shift(const Offset(0, 7)),
+      shape.shift(Offset(0, dark ? 5 : 6)),
       Paint()
         ..color = (dark ? Colors.black : const Color(0xFF141B19))
-            .withValues(alpha: dark ? 0.52 : 0.13)
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 14),
+            .withValues(alpha: dark ? 0.34 : 0.11)
+        ..maskFilter = MaskFilter.blur(BlurStyle.normal, dark ? 12 : 13),
     );
     canvas.drawPath(
       shape.shift(const Offset(0, 2)),
       Paint()
         ..color = (dark ? Colors.black : const Color(0xFF141B19))
-            .withValues(alpha: dark ? 0.28 : 0.07)
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3.5),
+            .withValues(alpha: dark ? 0.22 : 0.06)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3),
     );
     canvas.restore();
   }
@@ -446,22 +446,41 @@ class _LiquidGlassUnderGlowPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final rect = Offset.zero & size;
-    // Subtle chromatic dispersion whisper along diagonal (real optical glass tint)
+    if (dark) {
+      // Dark obsidian glass: whisper-subtle cool optical sheen only, zero milky fog
+      canvas.drawRect(
+        rect,
+        Paint()
+          ..shader = const LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              Color(0x0BFFFFFF),
+              Colors.transparent,
+              Color(0x06D4E4FF),
+            ],
+            stops: [0.0, 0.42, 1.0],
+          ).createShader(rect),
+      );
+      return;
+    }
+
+    // Light crystal glass: delicate prismatic dispersion + lower bevel bounce
     canvas.drawRect(
       rect,
       Paint()
-        ..shader = LinearGradient(
+        ..shader = const LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
           colors: [
-            (dark ? const Color(0x16DCEBFF) : const Color(0x1ADDF0EC)),
+            Color(0x1ADDF0EC),
             Colors.transparent,
-            (dark ? const Color(0x12C6DCF4) : const Color(0x16D8E6F8)),
+            Color(0x16D8E6F8),
           ],
         ).createShader(rect),
     );
-    // Gentle contour-hugging lower rim bounce (smooth bevel, no spotlight dot)
-    final bottomGlow = Rect.fromLTWH(0, size.height * 0.72, size.width, size.height * 0.28);
+    final bottomGlow =
+        Rect.fromLTWH(0, size.height * 0.72, size.width, size.height * 0.28);
     canvas.drawRect(
       bottomGlow,
       Paint()
@@ -470,7 +489,7 @@ class _LiquidGlassUnderGlowPainter extends CustomPainter {
           end: Alignment.bottomCenter,
           colors: [
             Colors.white.withValues(alpha: 0.0),
-            Colors.white.withValues(alpha: dark ? 0.10 : 0.34),
+            Colors.white.withValues(alpha: 0.34),
           ],
         ).createShader(bottomGlow),
     );
@@ -498,6 +517,56 @@ class _LiquidGlassRimPainter extends CustomPainter {
     final rect = Offset.zero & size;
     final r = radius < 0 ? math.min(size.width, size.height) / 2 : radius;
 
+    if (dark) {
+      // 1. Hair-thin wet-obsidian top meniscus luster (never turns the body gray)
+      final topGlint = Rect.fromLTWH(0, 0, size.width, size.height * 0.18);
+      canvas.drawRect(
+        topGlint,
+        Paint()
+          ..shader = LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [
+              Colors.white.withValues(alpha: 0.075),
+              Colors.white.withValues(alpha: 0.0),
+            ],
+          ).createShader(topGlint),
+      );
+
+      // 2. Single surgical specular rim catching light at top-left & bottom-right
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          rect.deflate(0.95),
+          Radius.circular(math.max(0, r - 0.7)),
+        ),
+        Paint()
+          ..shader = LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              Colors.white.withValues(alpha: 0.32),
+              Colors.white.withValues(alpha: 0.07),
+              Colors.white.withValues(alpha: 0.05),
+              Colors.white.withValues(alpha: 0.16),
+            ],
+            stops: const [0.0, 0.30, 0.72, 1.0],
+          ).createShader(rect)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.0,
+      );
+
+      // 3. Precision dark outer contour so smoked glass separates cleanly over bright cards
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(rect.deflate(0.25), Radius.circular(r)),
+        Paint()
+          ..color = Colors.black.withValues(alpha: 0.55)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 0.75,
+      );
+      return;
+    }
+
+    // Light crystal mode
     // 1. Soft upper meniscus gloss hugging the top curvature
     final topSheenRect = Rect.fromLTWH(0, 0, size.width, size.height * 0.42);
     canvas.drawRect(
@@ -507,8 +576,8 @@ class _LiquidGlassRimPainter extends CustomPainter {
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
           colors: [
-            Colors.white.withValues(alpha: dark ? 0.16 : 0.48),
-            Colors.white.withValues(alpha: dark ? 0.04 : 0.10),
+            Colors.white.withValues(alpha: 0.48),
+            Colors.white.withValues(alpha: 0.10),
             Colors.white.withValues(alpha: 0.0),
           ],
           stops: const [0.0, 0.50, 1.0],
@@ -525,17 +594,11 @@ class _LiquidGlassRimPainter extends CustomPainter {
         ..shader = LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
-          colors: dark
-              ? [
-                  Colors.white.withValues(alpha: 0.22),
-                  Colors.white.withValues(alpha: 0.03),
-                  Colors.white.withValues(alpha: 0.14),
-                ]
-              : [
-                  Colors.white.withValues(alpha: 0.78),
-                  Colors.white.withValues(alpha: 0.10),
-                  Colors.white.withValues(alpha: 0.56),
-                ],
+          colors: [
+            Colors.white.withValues(alpha: 0.78),
+            Colors.white.withValues(alpha: 0.10),
+            Colors.white.withValues(alpha: 0.56),
+          ],
         ).createShader(rect)
         ..style = PaintingStyle.stroke
         ..strokeWidth = 2.0
@@ -552,19 +615,12 @@ class _LiquidGlassRimPainter extends CustomPainter {
         ..shader = LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: dark
-              ? [
-                  Colors.white.withValues(alpha: 0.62),
-                  Colors.white.withValues(alpha: 0.14),
-                  Colors.white.withValues(alpha: 0.12),
-                  Colors.white.withValues(alpha: 0.42),
-                ]
-              : [
-                  Colors.white.withValues(alpha: 0.98),
-                  Colors.white.withValues(alpha: 0.34),
-                  Colors.white.withValues(alpha: 0.28),
-                  Colors.white.withValues(alpha: 0.88),
-                ],
+          colors: [
+            Colors.white.withValues(alpha: 0.98),
+            Colors.white.withValues(alpha: 0.34),
+            Colors.white.withValues(alpha: 0.28),
+            Colors.white.withValues(alpha: 0.88),
+          ],
           stops: const [0.0, 0.36, 0.66, 1.0],
         ).createShader(rect)
         ..style = PaintingStyle.stroke
@@ -575,9 +631,7 @@ class _LiquidGlassRimPainter extends CustomPainter {
     canvas.drawRRect(
       RRect.fromRectAndRadius(rect.deflate(0.35), Radius.circular(r)),
       Paint()
-        ..color = dark
-            ? Colors.white.withValues(alpha: 0.18)
-            : const Color(0x22171A19)
+        ..color = const Color(0x22171A19)
         ..style = PaintingStyle.stroke
         ..strokeWidth = 0.75,
     );
@@ -742,21 +796,25 @@ class _LiquidGlassSpeedDialOverlayState
         if (v <= 0.001 && !widget.isOpen) {
           return const IgnorePointer(child: SizedBox.shrink());
         }
-        final scrimAlpha = (v * 0.72).clamp(0.0, 0.72);
-        final blur = (v * 6.0).clamp(0.0, 6.0);
+        final scrimAlpha =
+            (v * (c.isDark ? 0.58 : 0.68)).clamp(0.0, 0.72);
+        final blur = (v * (c.isDark ? 10.0 : 6.0)).clamp(0.0, 10.0);
 
         return SizedBox.expand(
           child: Stack(
             children: [
               // Frosted dismiss scrim
               Positioned.fill(
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: widget.onDismiss,
-                  child: BackdropFilter(
-                    filter: ui.ImageFilter.blur(sigmaX: blur, sigmaY: blur),
-                    child: ColoredBox(
-                      color: c.canvas.withValues(alpha: scrimAlpha),
+                child: ClipRect(
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: widget.onDismiss,
+                    child: BackdropFilter(
+                      filter: ui.ImageFilter.blur(sigmaX: blur, sigmaY: blur),
+                      child: ColoredBox(
+                        color: (c.isDark ? Colors.black : c.canvas)
+                            .withValues(alpha: scrimAlpha),
+                      ),
                     ),
                   ),
                 ),
@@ -870,8 +928,18 @@ class _LiquidGlassActionPillState extends State<_LiquidGlassActionPill> {
                 width: 34,
                 height: 34,
                 decoration: BoxDecoration(
-                  color: item.primary ? c.actionBg : c.surfaceSubtle,
+                  color: item.primary
+                      ? c.actionBg
+                      : (c.isDark
+                          ? Colors.white.withValues(alpha: 0.09)
+                          : c.surfaceSubtle),
                   borderRadius: BorderRadius.circular(11),
+                  border: !item.primary && c.isDark
+                      ? Border.all(
+                          color: Colors.white.withValues(alpha: 0.10),
+                          width: 0.6,
+                        )
+                      : null,
                 ),
                 alignment: Alignment.center,
                 child: Icon(
@@ -899,7 +967,7 @@ class _LiquidGlassActionPillState extends State<_LiquidGlassActionPill> {
                     item.subtitle,
                     style: TextStyle(
                       fontSize: 11,
-                      color: c.inkTertiary,
+                      color: c.isDark ? c.inkSecondary : c.inkTertiary,
                       height: 1.2,
                     ),
                   ),

@@ -398,6 +398,8 @@ class _HomeShellState extends State<HomeShell> {
   Widget _navItem(int idx, IconData icon, IconData activeIcon, String label) {
     final c = context.g;
     final selected = _index == idx;
+    final inactiveColor =
+        c.isDark ? Colors.white.withValues(alpha: 0.54) : c.inkTertiary;
     return Expanded(
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
@@ -421,7 +423,7 @@ class _HomeShellState extends State<HomeShell> {
                     end: Alignment.bottomCenter,
                     colors: c.isDark
                         ? [
-                            Colors.white.withValues(alpha: 0.20),
+                            Colors.white.withValues(alpha: 0.16),
                             Colors.white.withValues(alpha: 0.08),
                           ]
                         : [
@@ -432,18 +434,19 @@ class _HomeShellState extends State<HomeShell> {
                   borderRadius: BorderRadius.circular(23),
                   border: Border.all(
                     color: c.isDark
-                        ? Colors.white.withValues(alpha: 0.22)
+                        ? Colors.white.withValues(alpha: 0.14)
                         : Colors.white.withValues(alpha: 0.92),
-                    width: 0.85,
+                    width: c.isDark ? 0.65 : 0.85,
                   ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black
-                          .withValues(alpha: c.isDark ? 0.26 : 0.06),
-                      blurRadius: 8,
-                      offset: const Offset(0, 2),
-                    ),
-                  ],
+                  boxShadow: c.isDark
+                      ? null
+                      : [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.06),
+                            blurRadius: 8,
+                            offset: const Offset(0, 2),
+                          ),
+                        ],
                 )
               : BoxDecoration(
                   color: Colors.transparent,
@@ -455,7 +458,7 @@ class _HomeShellState extends State<HomeShell> {
               Icon(
                 selected ? activeIcon : icon,
                 size: 20,
-                color: selected ? c.ink : c.inkTertiary,
+                color: selected ? c.ink : inactiveColor,
               ),
               const SizedBox(height: 2),
               Text(
@@ -463,7 +466,7 @@ class _HomeShellState extends State<HomeShell> {
                 style: TextStyle(
                   fontSize: 10.5,
                   fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-                  color: selected ? c.ink : c.inkTertiary,
+                  color: selected ? c.ink : inactiveColor,
                   height: 1.1,
                 ),
               ),

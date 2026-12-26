@@ -10,6 +10,7 @@ import 'ui/features/shell/home_shell.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
 
   final repo = DuwuRepository(
     storage: LocalStorageService(),
@@ -41,7 +42,18 @@ class DuwuApp extends StatelessWidget {
           builder: (ctx, child) {
             final isDark = Theme.of(ctx).brightness == Brightness.dark;
             SystemChrome.setSystemUIOverlayStyle(
-              isDark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark,
+              SystemUiOverlayStyle(
+                statusBarColor: Colors.transparent,
+                statusBarIconBrightness:
+                    isDark ? Brightness.light : Brightness.dark,
+                statusBarBrightness:
+                    isDark ? Brightness.dark : Brightness.light,
+                systemNavigationBarColor: Colors.transparent,
+                systemNavigationBarDividerColor: Colors.transparent,
+                systemNavigationBarIconBrightness:
+                    isDark ? Brightness.light : Brightness.dark,
+                systemNavigationBarContrastEnforced: false,
+              ),
             );
             return child ?? const SizedBox.shrink();
           },

@@ -1,7 +1,7 @@
 name: duwu_app
 description: "渡物 · 自托管极简个人资产与物品志"
 publish_to: 'none'
-version: 0.8.4+21
+version: 0.8.5+22
 
 environment:
   sdk: ^3.12.0
