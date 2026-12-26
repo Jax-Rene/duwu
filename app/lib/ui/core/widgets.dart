@@ -1162,6 +1162,19 @@ class SpecRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.g;
+    final trailing = [
+      value,
+      ?actionLabel,
+    ].where((s) => s.isNotEmpty).join('  ·  ');
+    final title = Text(
+      label,
+      style: TextStyle(fontSize: 13.5, color: c.inkSecondary),
+    );
+    final valueStyle = TextStyle(
+      fontSize: 13.5,
+      color: valueColor ?? c.ink,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
     final row = Container(
       decoration: showDivider
           ? BoxDecoration(
@@ -1169,32 +1182,54 @@ class SpecRow extends StatelessWidget {
             )
           : null,
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Flexible(
-            flex: 2,
-            child: Text(
-              label,
-              style: TextStyle(fontSize: 13.5, color: c.inkSecondary),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          // Short actions only need their natural width. A long serial number,
+          // location or reminder gets a full line of its own below the label.
+          final style = DefaultTextStyle.of(context).style.merge(valueStyle);
+          final width = TextPainter.computeWidth(
+            text: TextSpan(
+              text: trailing,
+              style: MediaQuery.boldTextOf(context)
+                  ? style.copyWith(fontWeight: FontWeight.bold)
+                  : style,
             ),
-          ),
-          const SizedBox(width: 16),
-          Expanded(
-            flex: 3,
-            child: Text(
-              actionLabel != null ? '$value  ·  $actionLabel' : value,
-              textAlign: TextAlign.right,
-              overflow: TextOverflow.ellipsis,
-              maxLines: 2,
-              style: TextStyle(
-                fontSize: 13.5,
-                color: valueColor ?? c.ink,
-                fontFeatures: const [FontFeature.tabularFigures()],
+            textDirection: Directionality.of(context),
+            textScaler: MediaQuery.textScalerOf(context),
+            locale: Localizations.maybeLocaleOf(context),
+          );
+          const gap = 16.0;
+          final limit = (constraints.maxWidth - gap) / 2;
+          if (!constraints.hasBoundedWidth ||
+              width > limit ||
+              trailing.contains('\n')) {
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: constraints.hasBoundedWidth
+                  ? CrossAxisAlignment.stretch
+                  : CrossAxisAlignment.start,
+              children: [
+                title,
+                const SizedBox(height: 6),
+                Text(trailing, style: valueStyle),
+              ],
+            );
+          }
+          return Row(
+            children: [
+              Expanded(child: title),
+              const SizedBox(width: gap),
+              ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: limit),
+                child: Text(
+                  trailing,
+                  textAlign: TextAlign.end,
+                  style: valueStyle,
+                ),
               ),
-            ),
-          ),
-        ],
+            ],
+          );
+        },
       ),
     );
     if (onTap == null) return row;

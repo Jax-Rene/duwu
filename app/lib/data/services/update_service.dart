@@ -11,7 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'server_bind_policy.dart';
 
 const kDefaultUpdateServer = 'https://duwu.jaxrene.dev';
-const kFallbackAppVersion = '0.8.8';
+const kFallbackAppVersion = '0.8.9';
 const kMaxApkBytes = 256 * 1024 * 1024;
 const kOfficialGitHubRepo = 'Jax-Rene/duwu';
 

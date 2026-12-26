@@ -5,7 +5,6 @@ import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.ContentResolver
-import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -17,9 +16,7 @@ import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Environment
 import android.os.PersistableBundle
-import android.provider.MediaStore
 import android.provider.Settings
 import android.widget.Toast
 import io.flutter.embedding.android.FlutterActivity
@@ -38,11 +35,13 @@ class MainActivity : FlutterActivity() {
     private var initialSharePayload: Map<String, String>? = null
     private var isFlutterShareReady: Boolean = false
     private var installerChannel: MethodChannel? = null
+    private var shareChannel: MethodChannel? = null
     private var nativeChannel: MethodChannel? = null
     private var widgetPrivacyListener: ((Boolean) -> Unit)? = null
-    private var pendingNotificationResult: MethodChannel.Result? = null
+    private val pendingNotificationResults = mutableListOf<MethodChannel.Result>()
     private val imageExecutor = Executors.newSingleThreadExecutor()
     private val installExecutor = Executors.newSingleThreadExecutor()
+    private val fileSaver = ExternalFileSaver()
     private var installInFlight = false
     private val activeShareSeq = AtomicLong(0L)
     @Volatile
@@ -121,23 +120,19 @@ class MainActivity : FlutterActivity() {
             }
         }
 
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.duwu.app/share")
-            .setMethodCallHandler { call, result ->
+        shareChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.duwu.app/share").also { ch ->
+            ch.setMethodCallHandler { call, result ->
                 when (call.method) {
                     "saveImageToGallery" -> {
-                        val bytes = call.argument<ByteArray>("bytes")
-                        val fileName = call.argument<String>("fileName")
-                            ?: "duwu_share_${System.currentTimeMillis()}.png"
-                        if (bytes == null || bytes.isEmpty()) {
-                            result.error("EMPTY_BYTES", "Image bytes are empty", null)
-                            return@setMethodCallHandler
-                        }
-                        try {
-                            val savedLocation = savePngToGallery(bytes, fileName)
-                            result.success(savedLocation)
-                        } catch (e: Exception) {
-                            result.error("SAVE_FAILED", e.message ?: "Save failed", null)
-                        }
+                        fileSaver.save(
+                            activity = this,
+                            target = ExternalFileSaver.SaveTarget.GALLERY_PNG,
+                            bytes = call.argument<ByteArray>("bytes"),
+                            rawFileName = call.argument<String>("fileName"),
+                            rawMimeType = "image/png",
+                            result = result,
+                            isChannelActive = { isShareChannelActive(ch) },
+                        )
                     }
                     "shareImage" -> {
                         val bytes = call.argument<ByteArray>("bytes")
@@ -158,6 +153,7 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+        }
 
         isFlutterShareReady = false
         nativeChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.duwu.app/native").also { ch ->
@@ -172,13 +168,23 @@ class MainActivity : FlutterActivity() {
                     "requestNotificationPermission" -> {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
+                                completePendingNotificationResults(true)
                                 result.success(true)
+                            } else if (isActivityDestroyed || isFinishing || isDestroyed) {
+                                result.success(false)
                             } else {
-                                pendingNotificationResult = result
-                                requestPermissions(
-                                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
-                                    REQ_POST_NOTIFICATIONS
-                                )
+                                val shouldRequest = pendingNotificationResults.isEmpty()
+                                pendingNotificationResults.add(result)
+                                if (shouldRequest) {
+                                    try {
+                                        requestPermissions(
+                                            arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                                            REQ_POST_NOTIFICATIONS
+                                        )
+                                    } catch (_: Exception) {
+                                        completePendingNotificationResults(false)
+                                    }
+                                }
                             }
                         } else {
                             result.success(true)
@@ -193,8 +199,8 @@ class MainActivity : FlutterActivity() {
                         val id = call.argument<Int>("id") ?: 900001
                         val title = call.argument<String>("title") ?: "渡物提醒"
                         val body = call.argument<String>("body") ?: ""
-                        ReminderReceiver.showNotificationNow(this, id, title, body)
-                        result.success(true)
+                        val delivered = ReminderReceiver.showNotificationNow(this, id, title, body)
+                        result.success(delivered)
                     }
                     "syncHomeWidgets" -> {
                         val payloadJson = call.argument<String>("payloadJson") ?: "{}"
@@ -277,20 +283,15 @@ class MainActivity : FlutterActivity() {
                         }
                     }
                     "saveFileToDownloads" -> {
-                        val bytes = call.argument<ByteArray>("bytes")
-                        val fileName = call.argument<String>("fileName")
-                            ?: "duwu_backup_${System.currentTimeMillis()}"
-                        val mimeType = call.argument<String>("mimeType") ?: "application/octet-stream"
-                        if (bytes == null || bytes.isEmpty()) {
-                            result.error("EMPTY_BYTES", "File bytes are empty", null)
-                            return@setMethodCallHandler
-                        }
-                        try {
-                            val loc = saveBytesToDownloads(bytes, fileName, mimeType)
-                            result.success(loc)
-                        } catch (e: Exception) {
-                            result.error("SAVE_FAILED", e.message ?: "Save failed", null)
-                        }
+                        fileSaver.save(
+                            activity = this,
+                            target = ExternalFileSaver.SaveTarget.DOWNLOAD_FILE,
+                            bytes = call.argument<ByteArray>("bytes"),
+                            rawFileName = call.argument<String>("fileName"),
+                            rawMimeType = call.argument<String>("mimeType"),
+                            result = result,
+                            isChannelActive = { isNativeChannelActive(ch) },
+                        )
                     }
                     "normalizeImageForUpload" -> {
                         val path = call.argument<String>("path")?.trim() ?: ""
@@ -346,13 +347,20 @@ class MainActivity : FlutterActivity() {
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         unregisterWidgetPrivacyListener()
+        fileSaver.cancelPending()
+        completePendingNotificationResults(false)
         installerChannel?.setMethodCallHandler(null)
         installerChannel = null
+        shareChannel?.setMethodCallHandler(null)
+        shareChannel = null
         nativeChannel?.setMethodCallHandler(null)
         nativeChannel = null
         isFlutterShareReady = false
         super.cleanUpFlutterEngine(flutterEngine)
     }
+
+    private fun isShareChannelActive(channel: MethodChannel): Boolean =
+        !isActivityDestroyed && !isFinishing && !isDestroyed && shareChannel === channel
 
     private fun isNativeChannelActive(channel: MethodChannel): Boolean =
         !isActivityDestroyed && !isFinishing && !isDestroyed && nativeChannel === channel
@@ -413,6 +421,14 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (fileSaver.handleActivityResult(applicationContext, requestCode, resultCode, data)) {
+            return
+        }
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
     override fun onRequestPermissionsResult(
         requestCode: Int,
         permissions: Array<out String>,
@@ -421,8 +437,18 @@ class MainActivity : FlutterActivity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQ_POST_NOTIFICATIONS) {
             val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
-            pendingNotificationResult?.success(granted)
-            pendingNotificationResult = null
+            completePendingNotificationResults(granted)
+        }
+    }
+
+    // Resolves all queued notification permission callers together so concurrent
+    // requests never overwrite an earlier callback or leave any caller hanging.
+    private fun completePendingNotificationResults(granted: Boolean) {
+        if (pendingNotificationResults.isEmpty()) return
+        val pending = pendingNotificationResults.toList()
+        pendingNotificationResults.clear()
+        for (res in pending) {
+            runCatching { res.success(granted) }
         }
     }
 
@@ -874,8 +900,12 @@ class MainActivity : FlutterActivity() {
         clearPendingInitialShare()
         isFlutterShareReady = false
         unregisterWidgetPrivacyListener()
+        fileSaver.shutdown()
+        completePendingNotificationResults(false)
         installerChannel?.setMethodCallHandler(null)
         installerChannel = null
+        shareChannel?.setMethodCallHandler(null)
+        shareChannel = null
         nativeChannel?.setMethodCallHandler(null)
         nativeChannel = null
         installExecutor.shutdownNow()
@@ -921,62 +951,6 @@ class MainActivity : FlutterActivity() {
             clip.description.extras = extras
         }
         clipboard.setPrimaryClip(clip)
-    }
-
-    private fun saveBytesToDownloads(bytes: ByteArray, fileName: String, mimeType: String): String {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val values = ContentValues().apply {
-                put(MediaStore.Downloads.DISPLAY_NAME, fileName)
-                put(MediaStore.Downloads.MIME_TYPE, mimeType)
-                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/Duwu")
-                put(MediaStore.Downloads.IS_PENDING, 1)
-            }
-            val resolver = contentResolver
-            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                ?: throw IllegalStateException("Failed to create Download entry")
-            resolver.openOutputStream(uri)?.use { out ->
-                out.write(bytes)
-                out.flush()
-            } ?: throw IllegalStateException("Failed to open output stream")
-            values.clear()
-            values.put(MediaStore.Downloads.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
-            return "下载/Duwu/$fileName"
-        }
-        val dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: cacheDir
-        val outFile = File(dir, fileName)
-        outFile.writeBytes(bytes)
-        return outFile.absolutePath
-    }
-
-    private fun savePngToGallery(bytes: ByteArray, fileName: String): String {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val values = ContentValues().apply {
-                put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
-                put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-                put(
-                    MediaStore.Images.Media.RELATIVE_PATH,
-                    "${Environment.DIRECTORY_PICTURES}/Duwu"
-                )
-                put(MediaStore.Images.Media.IS_PENDING, 1)
-            }
-            val resolver = contentResolver
-            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                ?: throw IllegalStateException("Failed to create MediaStore entry")
-            resolver.openOutputStream(uri)?.use { out ->
-                out.write(bytes)
-                out.flush()
-            } ?: throw IllegalStateException("Failed to open output stream")
-            values.clear()
-            values.put(MediaStore.Images.Media.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
-            return "相册/Duwu/$fileName"
-        }
-
-        val dir = getExternalFilesDir(Environment.DIRECTORY_PICTURES) ?: cacheDir
-        val outFile = File(dir, fileName)
-        outFile.writeBytes(bytes)
-        return outFile.absolutePath
     }
 
     private fun sharePng(bytes: ByteArray, fileName: String, title: String) {

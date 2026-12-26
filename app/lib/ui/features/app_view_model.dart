@@ -19,6 +19,109 @@ enum AssetSortMode { newest, priceDesc, dailyDesc, dailyAsc }
 
 enum StatusScope { active, idle, retired }
 
+/// Builds up to 40 upcoming local reminders for warranty expiry, wish cooling
+/// maturity, and maintenance cycles using DST-safe calendar-day arithmetic.
+List<ScheduledReminder> buildScheduledReminders({
+  required bool enabled,
+  required bool warrantyAlerts,
+  required bool wishAlerts,
+  required bool maintenanceAlerts,
+  required List<AssetItem> inUseItems,
+  required List<WishItem> wishes,
+  DateTime? reference,
+}) {
+  if (!enabled) return const [];
+  final now = reference ?? DateTime.now();
+  final reminders = <ScheduledReminder>[];
+
+  int stableId(String key) => key.hashCode & 0x3fffffff;
+
+  DateTime? atNineAm(DateTime date) {
+    final t = DateTime(date.year, date.month, date.day, 9, 30);
+    if (t.isBefore(now)) {
+      final catchUp = now.add(const Duration(minutes: 2));
+      // Reject late-night catch-ups that spill past the reminder's logical day.
+      if (calendarDayDiff(date, catchUp) != 0) return null;
+      return catchUp;
+    }
+    return t;
+  }
+
+  if (warrantyAlerts) {
+    for (final it in inUseItems) {
+      if (it.status == ItemStatus.retired) continue;
+      final left = it.warrantyDaysLeft(now);
+      if (left == null || left == 99999 || left < 0) continue;
+      final end = DateTime.tryParse(it.warrantyEnd);
+      if (end == null) continue;
+
+      // The app promises two advance notifications. The due day itself
+      // is highlighted in the app without adding another interruption.
+      for (final daysBefore in const [30, 7]) {
+        final targetDay = addCalendarDays(end, -daysBefore);
+        final diffFromNow = calendarDayDiff(now, targetDay);
+        if (diffFromNow >= 0 && diffFromNow <= 45) {
+          final triggerAt = atNineAm(targetDay);
+          if (triggerAt == null) continue;
+          reminders.add(
+            ScheduledReminder(
+              id: stableId('w_${it.id}_$daysBefore'),
+              title: '保修即将到期 · ${it.name}',
+              body: '距离保修截止（${it.warrantyEnd}）还剩 $daysBefore 天，如有小毛病可趁早售后。',
+              triggerAtMs: triggerAt.millisecondsSinceEpoch,
+            ),
+          );
+        }
+      }
+    }
+  }
+
+  if (wishAlerts) {
+    for (final w in wishes) {
+      if (w.status != WishStatus.waiting) continue;
+      final start = DateTime.tryParse(w.createdDate);
+      if (start == null) continue;
+      final matureDay = addCalendarDays(start, w.coolDays);
+      final diff = calendarDayDiff(now, matureDay);
+      if (diff >= 0 && diff <= 60) {
+        final triggerAt = atNineAm(matureDay);
+        if (triggerAt == null) continue;
+        reminders.add(
+          ScheduledReminder(
+            id: stableId('wish_${w.id}'),
+            title: '心愿冷静期已满 · ${w.name}',
+            body: '已冷静 ${w.coolDays} 天，现在决定是正式入手还是理性放弃？',
+            triggerAtMs: triggerAt.millisecondsSinceEpoch,
+          ),
+        );
+      }
+    }
+  }
+
+  if (maintenanceAlerts) {
+    for (final it in inUseItems) {
+      if (it.status == ItemStatus.retired) continue;
+      final left = it.maintenanceDaysLeft(now);
+      if (left == null || left < 0 || left > 60) continue;
+      final dueDate = addCalendarDays(now, left);
+      final triggerAt = atNineAm(dueDate);
+      if (triggerAt == null) continue;
+      reminders.add(
+        ScheduledReminder(
+          id: stableId('maint_${it.id}'),
+          title: '保养/耗材到期 · ${it.name}',
+          body: '已到 ${it.maintenanceDays} 天保养周期，记得清洁或更换耗材后在渡物打卡。',
+          triggerAtMs: triggerAt.millisecondsSinceEpoch,
+        ),
+      );
+    }
+  }
+
+  // Cap at 40 alarms to stay super lightweight for Android AlarmManager
+  reminders.sort((a, b) => a.triggerAtMs.compareTo(b.triggerAtMs));
+  return reminders.take(40).toList();
+}
+
 class AppViewModel extends ChangeNotifier {
   AppViewModel({required DuwuRepository repository}) : _repo = repository;
 
@@ -412,95 +515,15 @@ class AppViewModel extends ChangeNotifier {
 
   void _syncLocalReminders() {
     final settings = _repo.reminderSettings;
-    if (!settings.enabled) {
-      NativeBridgeService.instance.syncReminders(const []);
-      return;
-    }
-    final now = DateTime.now();
-    final reminders = <ScheduledReminder>[];
-
-    int stableId(String key) => key.hashCode & 0x3fffffff;
-
-    DateTime atNineAm(DateTime date) {
-      final t = DateTime(date.year, date.month, date.day, 9, 30);
-      if (t.isBefore(now)) {
-        return now.add(const Duration(minutes: 2));
-      }
-      return t;
-    }
-
-    if (settings.warrantyAlerts) {
-      for (final it in inUseItems) {
-        final left = it.warrantyDaysLeft(now);
-        if (left == null || left == 99999 || left < 0) continue;
-        final end = DateTime.tryParse(it.warrantyEnd);
-        if (end == null) continue;
-
-        for (final daysBefore in [30, 7]) {
-          final targetDay = end.subtract(Duration(days: daysBefore));
-          final diffFromNow = targetDay
-              .difference(DateTime(now.year, now.month, now.day))
-              .inDays;
-          if (diffFromNow >= 0 && diffFromNow <= 45) {
-            reminders.add(
-              ScheduledReminder(
-                id: stableId('w_${it.id}_$daysBefore'),
-                title: '保修即将到期 · ${it.name}',
-                body: '距离保修截止（${it.warrantyEnd}）还剩 $daysBefore 天，如有小毛病可趁早售后。',
-                triggerAtMs: atNineAm(targetDay).millisecondsSinceEpoch,
-              ),
-            );
-          }
-        }
-      }
-    }
-
-    if (settings.wishAlerts) {
-      for (final w in wishes) {
-        final start = DateTime.tryParse(w.createdDate);
-        if (start == null) continue;
-        final matureDay = start.add(Duration(days: w.coolDays));
-        final diff = matureDay
-            .difference(DateTime(now.year, now.month, now.day))
-            .inDays;
-        if (diff >= 0 && diff <= 60) {
-          reminders.add(
-            ScheduledReminder(
-              id: stableId('wish_${w.id}'),
-              title: '心愿冷静期已满 · ${w.name}',
-              body: '已冷静 ${w.coolDays} 天，现在决定是正式入手还是理性放弃？',
-              triggerAtMs: atNineAm(matureDay).millisecondsSinceEpoch,
-            ),
-          );
-        }
-      }
-    }
-
-    if (settings.maintenanceAlerts) {
-      for (final it in inUseItems) {
-        final left = it.maintenanceDaysLeft(now);
-        if (left == null) continue;
-        final dueDate = DateTime(
-          now.year,
-          now.month,
-          now.day,
-        ).add(Duration(days: left));
-        if (left >= 0 && left <= 60) {
-          reminders.add(
-            ScheduledReminder(
-              id: stableId('maint_${it.id}'),
-              title: '保养/耗材到期 · ${it.name}',
-              body: '已到 ${it.maintenanceDays} 天保养周期，记得清洁或更换耗材后在渡物打卡。',
-              triggerAtMs: atNineAm(dueDate).millisecondsSinceEpoch,
-            ),
-          );
-        }
-      }
-    }
-
-    // Cap at 40 alarms to stay super lightweight for Android AlarmManager
-    reminders.sort((a, b) => a.triggerAtMs.compareTo(b.triggerAtMs));
-    NativeBridgeService.instance.syncReminders(reminders.take(40).toList());
+    final reminders = buildScheduledReminders(
+      enabled: settings.enabled,
+      warrantyAlerts: settings.warrantyAlerts,
+      wishAlerts: settings.wishAlerts,
+      maintenanceAlerts: settings.maintenanceAlerts,
+      inUseItems: inUseItems,
+      wishes: wishes,
+    );
+    NativeBridgeService.instance.syncReminders(reminders);
   }
 
   Future<void> updateReminderSettings(ReminderSettings settings) async {

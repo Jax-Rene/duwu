@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
+import '../../../data/services/file_export.dart';
 import '../../../data/services/local_storage.dart';
 import '../../../data/services/native_bridge.dart';
 import '../../core/theme.dart';
@@ -73,7 +74,7 @@ class _LocalRecoveryScreenState extends State<LocalRecoveryScreen> {
         title: const Text('确认导出本机原始记录'),
         content: SingleChildScrollView(
           child: Text(
-            '文件会以明文保存在「下载」目录，包含物品、心愿和待同步的修改。请妥善保管，避免公开分享。\n\n'
+            '文件会以明文保存在「下载」目录或你选择的位置，包含物品、心愿和待同步的修改。请妥善保管，避免公开分享。\n\n'
             '文件不包含服务器地址、访问令牌或图片文件。',
             style: TextStyle(color: ctx.g.inkSecondary, height: 1.5),
           ),
@@ -108,13 +109,16 @@ class _LocalRecoveryScreenState extends State<LocalRecoveryScreen> {
         fileName: file,
         mimeType: 'application/json',
       );
-      _setFeedback('已导出本机原始记录：${loc.isEmpty ? '下载/$file' : loc}', error: false);
+      if (loc.trim().isEmpty) throw const FormatException();
+      _setFeedback('已导出本机原始记录，保存在$loc', error: false);
+    } on ExportCancelled {
+      _setFeedback('已取消导出，本机记录保持不变。', error: false);
     } on LocalStorageRecoveryException catch (e) {
       _setFeedback(e.userMessage);
     } on UnsupportedError {
-      _setFeedback('当前设备暂不支持直接导出到下载目录。');
+      _setFeedback('当前设备暂不支持直接导出。');
     } catch (_) {
-      _setFeedback('导出失败，请检查存储权限或剩余空间后重试。');
+      _setFeedback('导出失败，请检查可用空间或换个位置重试。');
     } finally {
       if (mounted) setState(() => _busy = false);
     }

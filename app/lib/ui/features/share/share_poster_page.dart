@@ -5,9 +5,11 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
+import '../../../data/services/file_export.dart';
 import '../../../data/services/share_service.dart';
 import '../../../domain/models/item.dart';
 import '../../core/formatters.dart';
+import '../../core/form_validation.dart' show kPurchaseDateMin;
 import '../../core/theme.dart';
 import '../../core/widgets.dart';
 import '../app_view_model.dart';
@@ -41,10 +43,16 @@ class _SharePosterPageState extends State<SharePosterPage> {
 
   /// Scope key format: `all`, `room:<name>`, or `cat:<name>`
   late String _scopeKey;
+
   late bool _hidePrice;
   bool _showHeroCard = true;
   bool _exporting = false;
   late int _reportYear;
+
+  SharePosterSort get _effectiveSort =>
+      (_hidePrice && _sort == SharePosterSort.priceDesc)
+      ? SharePosterSort.longestDays
+      : _sort;
 
   @override
   void initState() {
@@ -53,17 +61,30 @@ class _SharePosterPageState extends State<SharePosterPage> {
     _scopeKey = (widget.initialRoom != null && widget.initialRoom!.isNotEmpty)
         ? 'room:${widget.initialRoom}'
         : 'all';
-    _hidePrice = widget.vm.privacyMode;
+    _hidePrice =
+        widget.vm.privacyMode || _style == SharePosterStyle.stickerWall;
     final years = _availableYears;
     _reportYear = years.isNotEmpty ? years.first : DateTime.now().year;
   }
 
   List<int> get _availableYears {
     final set = <int>{DateTime.now().year};
+    void addYear(String isoDate) {
+      final trimmed = isoDate.trim();
+      if (trimmed.length >= 4) {
+        final y = int.tryParse(trimmed.substring(0, 4));
+        if (y != null &&
+            y >= kPurchaseDateMin.year &&
+            y <= DateTime.now().year) {
+          set.add(y);
+        }
+      }
+    }
+
     for (final it in widget.vm.allItems) {
-      if (it.purchaseDate.length >= 4) {
-        final y = int.tryParse(it.purchaseDate.substring(0, 4));
-        if (y != null && y >= 2000) set.add(y);
+      addYear(it.purchaseDate);
+      if (it.status == ItemStatus.retired) {
+        addYear(it.retiredDate);
       }
     }
     final list = set.toList()..sort((a, b) => b.compareTo(a));
@@ -106,14 +127,25 @@ class _SharePosterPageState extends State<SharePosterPage> {
       list = list.where((i) => i.category == cat).toList();
     }
 
+    final activeSort = _effectiveSort;
     list.sort((a, b) {
-      switch (_sort) {
+      switch (activeSort) {
         case SharePosterSort.longestDays:
-          return b.heldDays().compareTo(a.heldDays());
+          final byDays = b.heldDays().compareTo(a.heldDays());
+          if (byDays != 0) return byDays;
+          final byDate = a.purchaseDate.compareTo(b.purchaseDate);
+          if (byDate != 0) return byDate;
+          return a.id.compareTo(b.id);
         case SharePosterSort.priceDesc:
-          return b.totalInvested.compareTo(a.totalInvested);
+          final byPrice = b.totalInvested.compareTo(a.totalInvested);
+          if (byPrice != 0) return byPrice;
+          return a.id.compareTo(b.id);
         case SharePosterSort.newest:
-          return b.purchaseDate.compareTo(a.purchaseDate);
+          final byDate = b.purchaseDate.compareTo(a.purchaseDate);
+          if (byDate != 0) return byDate;
+          final byName = a.name.compareTo(b.name);
+          if (byName != 0) return byName;
+          return a.id.compareTo(b.id);
       }
     });
     return list;
@@ -158,15 +190,19 @@ class _SharePosterPageState extends State<SharePosterPage> {
         'duwu_${_style.name}_$ts.png',
       );
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('高清长图已保存到 $loc')),
-        );
+        final message = loc.startsWith('相册/') ? '已存至相册/Duwu' : '长图已保存';
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(message)));
       }
-    } catch (e) {
+    } on ExportCancelled {
+      // The user intentionally closed the picker. Keep the preview open.
+      return;
+    } catch (_) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('保存失败：$e')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('长图未保存。请检查可用空间或换个位置重试。')));
       }
     } finally {
       if (mounted) setState(() => _exporting = false);
@@ -188,11 +224,11 @@ class _SharePosterPageState extends State<SharePosterPage> {
         fileName: 'duwu_${_style.name}_$ts.png',
         title: '分享渡物长图',
       );
-    } catch (e) {
+    } catch (_) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('调起分享失败：$e')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('暂时无法分享，可以先保存长图。')));
       }
     } finally {
       if (mounted) setState(() => _exporting = false);
@@ -224,45 +260,73 @@ class _SharePosterPageState extends State<SharePosterPage> {
       ),
       body: Column(
         children: [
-          _buildControlPanel(c),
           Expanded(
-            child: isEmpty
-                ? Center(
-                    child: Text(
-                      '当前筛选下暂无物品可生成长图',
-                      style: TextStyle(fontSize: 13.5, color: c.inkTertiary),
-                    ),
-                  )
-                : SingleChildScrollView(
-                    physics: const BouncingScrollPhysics(),
-                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
-                    child: Center(
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        alignment: Alignment.topCenter,
-                        child: Container(
-                          width: 380,
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(18),
-                            boxShadow: [
-                              BoxShadow(
-                                color: Colors.black.withValues(alpha: c.isDark ? 0.35 : 0.08),
-                                blurRadius: 24,
-                                offset: const Offset(0, 8),
+            child: SingleChildScrollView(
+              physics: const BouncingScrollPhysics(),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  AbsorbPointer(
+                    absorbing: _exporting,
+                    child: _buildControlPanel(c),
+                  ),
+                  isEmpty
+                      ? Center(
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 24,
+                              vertical: 64,
+                            ),
+                            child: Text(
+                              '当前筛选下暂无物品可生成长图',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                color: c.inkTertiary,
                               ),
-                            ],
+                            ),
                           ),
-                          child: ClipRRect(
-                            borderRadius: BorderRadius.circular(18),
-                            child: RepaintBoundary(
-                              key: _posterKey,
-                              child: _buildPoster(items),
+                        )
+                      : Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
+                          child: Center(
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.topCenter,
+                              child: Container(
+                                width: 380,
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(18),
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: Colors.black.withValues(
+                                        alpha: c.isDark ? 0.35 : 0.08,
+                                      ),
+                                      blurRadius: 24,
+                                      offset: const Offset(0, 8),
+                                    ),
+                                  ],
+                                ),
+                                child: ClipRRect(
+                                  borderRadius: BorderRadius.circular(18),
+                                  child: RepaintBoundary(
+                                    key: _posterKey,
+                                    // Keep fixed typography scale inside the 380px export canvas.
+                                    child: MediaQuery(
+                                      data: MediaQuery.of(context).copyWith(
+                                        textScaler: TextScaler.noScaling,
+                                      ),
+                                      child: _buildPoster(items),
+                                    ),
+                                  ),
+                                ),
+                              ),
                             ),
                           ),
                         ),
-                      ),
-                    ),
-                  ),
+                ],
+              ),
+            ),
           ),
           _buildBottomActions(c, isEmpty),
         ],
@@ -271,6 +335,9 @@ class _SharePosterPageState extends State<SharePosterPage> {
   }
 
   Widget _buildControlPanel(DuwuColors c) {
+    final compact =
+        MediaQuery.textScalerOf(context).scale(12.5) * 4 + 10 >
+        (MediaQuery.sizeOf(context).width - 38) / 4;
     return Container(
       decoration: BoxDecoration(
         color: c.surface,
@@ -280,40 +347,64 @@ class _SharePosterPageState extends State<SharePosterPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // 1. Style 3-way segmented selector
+          // 1. Style segmented selector
           Container(
             padding: const EdgeInsets.all(3),
             decoration: BoxDecoration(
               color: c.surfaceSubtle,
               borderRadius: BorderRadius.circular(12),
             ),
-            child: Row(
-              children: [
-                _styleTab(c, SharePosterStyle.paperGrid, '暖白画册'),
-                _styleTab(c, SharePosterStyle.obsidianArchive, '墨黑档案'),
-                _styleTab(c, SharePosterStyle.stickerWall, '贴纸墙'),
-                _styleTab(c, SharePosterStyle.annualReport, '年度报告'),
-              ],
+            child: IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _styleTab(
+                    c,
+                    SharePosterStyle.paperGrid,
+                    compact ? '暖白' : '暖白画册',
+                  ),
+                  _styleTab(
+                    c,
+                    SharePosterStyle.obsidianArchive,
+                    compact ? '墨黑' : '墨黑档案',
+                  ),
+                  _styleTab(
+                    c,
+                    SharePosterStyle.stickerWall,
+                    compact ? '贴纸' : '贴纸墙',
+                  ),
+                  _styleTab(
+                    c,
+                    SharePosterStyle.annualReport,
+                    compact ? '年度' : '年度报告',
+                  ),
+                ],
+              ),
             ),
           ),
           const SizedBox(height: 10),
 
           // 2. Scope or Year filter chips
-          SizedBox(
-            height: 30,
-            child: _style == SharePosterStyle.annualReport
-                ? ListView(
-                    scrollDirection: Axis.horizontal,
-                    children: [
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: _style == SharePosterStyle.annualReport
+                  ? [
                       for (final y in _availableYears)
                         Padding(
                           padding: const EdgeInsets.only(right: 6),
                           child: GestureDetector(
                             onTap: () => setState(() => _reportYear = y),
                             child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                              constraints: const BoxConstraints(minHeight: 30),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 5,
+                              ),
                               decoration: BoxDecoration(
-                                color: _reportYear == y ? c.actionBg : c.surfaceSubtle,
+                                color: _reportYear == y
+                                    ? c.actionBg
+                                    : c.surfaceSubtle,
                                 borderRadius: BorderRadius.circular(15),
                               ),
                               alignment: Alignment.center,
@@ -332,76 +423,101 @@ class _SharePosterPageState extends State<SharePosterPage> {
                             ),
                           ),
                         ),
-                    ],
-                  )
-                : ListView(
-                    scrollDirection: Axis.horizontal,
-                    children: [
+                    ]
+                  : [
                       _scopeChip(c, 'all', '全部在用'),
                       for (final r in _rooms) _scopeChip(c, 'room:$r', r),
                       for (final cat in _categories)
                         _scopeChip(c, 'cat:$cat', '#$cat'),
                     ],
-                  ),
+            ),
           ),
           const SizedBox(height: 10),
 
           // 3. Compact toggles row (Privacy hide price + Hero toggle + Sort)
-          Row(
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              _miniSwitchPill(
-                c,
-                label: '隐藏价格',
-                icon: _hidePrice
-                    ? Icons.visibility_off_outlined
-                    : Icons.visibility_outlined,
-                active: _hidePrice,
-                onTap: () => setState(() => _hidePrice = !_hidePrice),
-              ),
-              if (_style == SharePosterStyle.paperGrid) ...[
-                const SizedBox(width: 8),
-                _miniSwitchPill(
-                  c,
-                  label: '老伙计大卡',
-                  icon: Icons.auto_awesome_mosaic_outlined,
-                  active: _showHeroCard,
-                  onTap: () => setState(() => _showHeroCard = !_showHeroCard),
-                ),
-              ],
-              const Spacer(),
-              GestureDetector(
-                onTap: () {
-                  setState(() {
-                    _sort = switch (_sort) {
-                      SharePosterSort.longestDays => SharePosterSort.priceDesc,
-                      SharePosterSort.priceDesc => SharePosterSort.newest,
-                      SharePosterSort.newest => SharePosterSort.longestDays,
-                    };
-                  });
-                },
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                  decoration: BoxDecoration(
-                    color: c.surfaceSubtle,
-                    borderRadius: BorderRadius.circular(8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  _miniSwitchPill(
+                    c,
+                    label: '隐藏价格',
+                    icon: _hidePrice
+                        ? Icons.visibility_off_outlined
+                        : Icons.visibility_outlined,
+                    active: _hidePrice,
+                    onTap: () => setState(() => _hidePrice = !_hidePrice),
                   ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.swap_vert_rounded, size: 14, color: c.inkSecondary),
-                      const SizedBox(width: 4),
-                      Text(
-                        switch (_sort) {
-                          SharePosterSort.longestDays => '陪伴最久',
-                          SharePosterSort.priceDesc => '价值最高',
-                          SharePosterSort.newest => '最新购入',
-                        },
-                        style: TextStyle(fontSize: 11.5, color: c.inkSecondary),
-                      ),
-                    ],
+                  if (_style == SharePosterStyle.paperGrid)
+                    _miniSwitchPill(
+                      c,
+                      label: '老伙计大卡',
+                      icon: Icons.auto_awesome_mosaic_outlined,
+                      active: _showHeroCard,
+                      onTap: () =>
+                          setState(() => _showHeroCard = !_showHeroCard),
+                    ),
+                ],
+              ),
+              if (_style != SharePosterStyle.annualReport)
+                GestureDetector(
+                  onTap: () {
+                    setState(() {
+                      if (_hidePrice) {
+                        _sort = _effectiveSort == SharePosterSort.longestDays
+                            ? SharePosterSort.newest
+                            : SharePosterSort.longestDays;
+                      } else {
+                        _sort = switch (_sort) {
+                          SharePosterSort.longestDays =>
+                            SharePosterSort.priceDesc,
+                          SharePosterSort.priceDesc => SharePosterSort.newest,
+                          SharePosterSort.newest => SharePosterSort.longestDays,
+                        };
+                      }
+                    });
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: c.surfaceSubtle,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.swap_vert_rounded,
+                          size: 14,
+                          color: c.inkSecondary,
+                        ),
+                        const SizedBox(width: 4),
+                        Flexible(
+                          child: Text(
+                            switch (_effectiveSort) {
+                              SharePosterSort.longestDays => '陪伴最久',
+                              SharePosterSort.priceDesc => '价值最高',
+                              SharePosterSort.newest => '最新购入',
+                            },
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: c.inkSecondary,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
-              ),
             ],
           ),
         ],
@@ -412,38 +528,44 @@ class _SharePosterPageState extends State<SharePosterPage> {
   Widget _styleTab(DuwuColors c, SharePosterStyle style, String label) {
     final active = _style == style;
     return Expanded(
-      child: GestureDetector(
-        onTap: () {
-          setState(() {
-            _style = style;
-            if (style == SharePosterStyle.stickerWall) {
-              _hidePrice = true;
-            }
-          });
-        },
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 160),
-          padding: const EdgeInsets.symmetric(vertical: 7),
-          decoration: BoxDecoration(
-            color: active ? c.surface : Colors.transparent,
-            borderRadius: BorderRadius.circular(9),
-            boxShadow: active
-                ? [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: c.isDark ? 0.25 : 0.05),
-                      blurRadius: 6,
-                      offset: const Offset(0, 1),
-                    ),
-                  ]
-                : null,
-          ),
-          alignment: Alignment.center,
-          child: Text(
-            label,
-            style: TextStyle(
-              fontSize: 12.5,
-              fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-              color: active ? c.ink : c.inkSecondary,
+      child: Semantics(
+        button: true,
+        selected: active,
+        child: GestureDetector(
+          onTap: () {
+            setState(() {
+              _style = style;
+              if (style == SharePosterStyle.stickerWall) _hidePrice = true;
+            });
+          },
+          child: AnimatedContainer(
+            constraints: const BoxConstraints(minHeight: 38),
+            duration: const Duration(milliseconds: 160),
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 7),
+            decoration: BoxDecoration(
+              color: active ? c.surface : Colors.transparent,
+              borderRadius: BorderRadius.circular(9),
+              boxShadow: active
+                  ? [
+                      BoxShadow(
+                        color: Colors.black.withValues(
+                          alpha: c.isDark ? 0.25 : 0.05,
+                        ),
+                        blurRadius: 6,
+                        offset: const Offset(0, 1),
+                      ),
+                    ]
+                  : null,
+            ),
+            alignment: Alignment.center,
+            child: Text(
+              label,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+                color: active ? c.ink : c.inkSecondary,
+              ),
             ),
           ),
         ),
@@ -458,6 +580,7 @@ class _SharePosterPageState extends State<SharePosterPage> {
       child: GestureDetector(
         onTap: () => setState(() => _scopeKey = key),
         child: Container(
+          constraints: const BoxConstraints(minHeight: 30),
           padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
           decoration: BoxDecoration(
             color: active ? c.actionBg : c.surfaceSubtle,
@@ -484,38 +607,50 @@ class _SharePosterPageState extends State<SharePosterPage> {
     required bool active,
     required VoidCallback onTap,
   }) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-        decoration: BoxDecoration(
-          color: active ? c.sage.withValues(alpha: 0.14) : c.surfaceSubtle,
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(
-            color: active ? c.sage.withValues(alpha: 0.35) : Colors.transparent,
-            width: 0.8,
-          ),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 13.5, color: active ? c.sage : c.inkTertiary),
-            const SizedBox(width: 4),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 11.5,
-                fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-                color: active ? c.sage : c.inkSecondary,
-              ),
+    return Semantics(
+      toggled: active,
+      button: true,
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 40),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          decoration: BoxDecoration(
+            color: active ? c.sage.withValues(alpha: 0.14) : c.surfaceSubtle,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(
+              color: active
+                  ? c.sage.withValues(alpha: 0.35)
+                  : Colors.transparent,
+              width: 0.8,
             ),
-          ],
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 13.5, color: active ? c.sage : c.inkTertiary),
+              const SizedBox(width: 4),
+              Flexible(
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+                    color: active ? c.sage : c.inkSecondary,
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
   }
 
   Widget _buildBottomActions(DuwuColors c, bool disabled) {
+    final compact =
+        MediaQuery.textScalerOf(context).scale(14) * 5 + 52 >
+        (MediaQuery.sizeOf(context).width - 42) / 2;
     return Container(
       padding: EdgeInsets.fromLTRB(
         16,
@@ -527,13 +662,18 @@ class _SharePosterPageState extends State<SharePosterPage> {
         color: c.surface,
         border: Border(top: BorderSide(color: c.hairline, width: 0.6)),
       ),
-      child: Row(
-        children: [
-          Expanded(
-            child: SizedBox(
-              height: 46,
+      child: IntrinsicHeight(
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
               child: FilledButton.tonalIcon(
                 style: FilledButton.styleFrom(
+                  minimumSize: const Size(0, 46),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
                   backgroundColor: c.surfaceSubtle,
                   foregroundColor: c.ink,
                   shape: RoundedRectangleBorder(
@@ -543,18 +683,25 @@ class _SharePosterPageState extends State<SharePosterPage> {
                 onPressed: (disabled || _exporting) ? null : _saveToGallery,
                 icon: const Icon(Icons.download_rounded, size: 18),
                 label: Text(
-                  _exporting ? '生成中...' : '保存到相册',
-                  style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
+                  _exporting ? '生成中' : (compact ? '保存' : '保存长图'),
+                  semanticsLabel: _exporting ? '生成中' : '保存长图',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w500,
+                  ),
                 ),
               ),
             ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: SizedBox(
-              height: 46,
+            const SizedBox(width: 10),
+            Expanded(
               child: FilledButton.icon(
                 style: FilledButton.styleFrom(
+                  minimumSize: const Size(0, 46),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
                   backgroundColor: c.actionBg,
                   foregroundColor: c.actionFg,
                   shape: RoundedRectangleBorder(
@@ -564,13 +711,18 @@ class _SharePosterPageState extends State<SharePosterPage> {
                 onPressed: (disabled || _exporting) ? null : _shareSystem,
                 icon: const Icon(Icons.ios_share_rounded, size: 17),
                 label: Text(
-                  _exporting ? '生成中...' : '立即分享长图',
-                  style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                  _exporting ? '生成中' : (compact ? '分享' : '分享长图'),
+                  semanticsLabel: _exporting ? '生成中' : '分享长图',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -621,8 +773,10 @@ class _SharePosterPageState extends State<SharePosterPage> {
       hero = items.reduce((a, b) => a.heldDays() >= b.heldDays() ? a : b);
       gridItems = items.where((i) => i.id != hero!.id).toList();
     }
-    final maxDays =
-        items.fold(0, (m, i) => i.heldDays() > m ? i.heldDays() : m);
+    final maxDays = items.fold(
+      0,
+      (m, i) => i.heldDays() > m ? i.heldDays() : m,
+    );
 
     final rows = <List<AssetItem>>[];
     for (var i = 0; i < gridItems.length; i += 2) {
@@ -673,6 +827,7 @@ class _SharePosterPageState extends State<SharePosterPage> {
                         ],
                       ),
                     ),
+                    const SizedBox(width: 8),
                     Container(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 10,
@@ -708,11 +863,17 @@ class _SharePosterPageState extends State<SharePosterPage> {
                       children: [
                         _paperStatCell(
                           _hidePrice ? '收纳件数' : '藏品总值',
-                          _hidePrice ? '${items.length} 件' : formatMoney(totalVal),
+                          _hidePrice
+                              ? '${items.length} 件'
+                              : formatMoney(totalVal),
                           ink,
                           mute,
                         ),
-                        const VerticalDivider(color: line, width: 1, thickness: 0.8),
+                        const VerticalDivider(
+                          color: line,
+                          width: 1,
+                          thickness: 0.8,
+                        ),
                         _paperStatCell(
                           _hidePrice ? '累计陪伴' : '合计日均',
                           _hidePrice
@@ -721,7 +882,11 @@ class _SharePosterPageState extends State<SharePosterPage> {
                           ink,
                           mute,
                         ),
-                        const VerticalDivider(color: line, width: 1, thickness: 0.8),
+                        const VerticalDivider(
+                          color: line,
+                          width: 1,
+                          thickness: 0.8,
+                        ),
                         _paperStatCell('最长陪伴', '$maxDays 天', ink, mute),
                       ],
                     ),
@@ -750,6 +915,7 @@ class _SharePosterPageState extends State<SharePosterPage> {
                           padding: const EdgeInsets.all(4),
                           child: ProductPhotoStage(
                             imageUrl: hero.imageUrl,
+                            category: hero.category,
                             serverBaseUrl: widget.vm.serverConfig.baseUrl,
                             fit: BoxFit.contain,
                             borderRadius: BorderRadius.circular(10),
@@ -794,39 +960,75 @@ class _SharePosterPageState extends State<SharePosterPage> {
                                 '${hero.room} · ${hero.container}  |  ${hero.purchaseDate}',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(fontSize: 10, color: sub),
+                                style: const TextStyle(
+                                  fontSize: 10,
+                                  color: sub,
+                                ),
                               ),
                               const SizedBox(height: 8),
                               if (_hidePrice)
-                                Text(
-                                  '已陪伴 ${hero.heldDays()} 天',
-                                  style: const TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w600,
-                                    color: sage,
+                                FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  alignment: Alignment.centerLeft,
+                                  child: Text(
+                                    '已陪伴 ${hero.heldDays()} 天',
+                                    maxLines: 1,
+                                    softWrap: false,
+                                    style: const TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600,
+                                      color: sage,
+                                      fontFeatures: [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                    ),
                                   ),
                                 )
                               else
-                                Row(
-                                  crossAxisAlignment: CrossAxisAlignment.baseline,
-                                  textBaseline: TextBaseline.alphabetic,
-                                  children: [
-                                    Text(
-                                      formatMoney(hero.dailyCost(), decimals: 2),
-                                      style: const TextStyle(
-                                        fontSize: 15.5,
-                                        fontWeight: FontWeight.w700,
-                                        color: sage,
-                                      ),
+                                _posterMetricPair(
+                                  spacing: 8,
+                                  crossAxisAlignment: WrapCrossAlignment.end,
+                                  primary: Text.rich(
+                                    TextSpan(
+                                      children: [
+                                        TextSpan(
+                                          text: formatMoney(
+                                            hero.dailyCost(),
+                                            decimals: 2,
+                                          ),
+                                          style: const TextStyle(
+                                            fontSize: 15.5,
+                                            fontWeight: FontWeight.w700,
+                                            color: sage,
+                                            fontFeatures: [
+                                              FontFeature.tabularFigures(),
+                                            ],
+                                          ),
+                                        ),
+                                        const TextSpan(
+                                          text: '/天',
+                                          style: TextStyle(
+                                            fontSize: 10,
+                                            color: sub,
+                                          ),
+                                        ),
+                                      ],
                                     ),
-                                    Text(
-                                      '/天 · 陪伴 ${hero.heldDays()} 天',
-                                      style: const TextStyle(
-                                        fontSize: 10,
-                                        color: sub,
-                                      ),
+                                    maxLines: 1,
+                                    softWrap: false,
+                                  ),
+                                  secondary: Text(
+                                    '陪伴 ${hero.heldDays()} 天',
+                                    maxLines: 1,
+                                    softWrap: false,
+                                    style: const TextStyle(
+                                      fontSize: 10,
+                                      color: sub,
+                                      fontFeatures: [
+                                        FontFeature.tabularFigures(),
+                                      ],
                                     ),
-                                  ],
+                                  ),
                                 ),
                             ],
                           ),
@@ -895,6 +1097,39 @@ class _SharePosterPageState extends State<SharePosterPage> {
     );
   }
 
+  /// Keeps a metric pair on one row when space permits, wraps the secondary
+  /// item onto the next line before shrinking text, and scales down a single
+  /// item only when it alone exceeds the available width.
+  Widget _posterMetricPair({
+    required Widget primary,
+    required Widget secondary,
+    double spacing = 6,
+    double runSpacing = 2,
+    WrapCrossAlignment crossAxisAlignment = WrapCrossAlignment.center,
+  }) {
+    return SizedBox(
+      width: double.infinity,
+      child: Wrap(
+        spacing: spacing,
+        runSpacing: runSpacing,
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: crossAxisAlignment,
+        children: [
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: primary,
+          ),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: secondary,
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _paperStatCell(String label, String value, Color ink, Color mute) {
     return Expanded(
       child: Padding(
@@ -904,15 +1139,19 @@ class _SharePosterPageState extends State<SharePosterPage> {
           children: [
             Text(label, style: TextStyle(fontSize: 9.5, color: mute)),
             const SizedBox(height: 4),
-            Text(
-              value,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 13.5,
-                fontWeight: FontWeight.w700,
-                color: ink,
-                fontFeatures: const [FontFeature.tabularFigures()],
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(
+                value,
+                maxLines: 1,
+                softWrap: false,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                  color: ink,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
               ),
             ),
           ],
@@ -953,6 +1192,7 @@ class _SharePosterPageState extends State<SharePosterPage> {
                   padding: const EdgeInsets.all(4),
                   child: ProductPhotoStage(
                     imageUrl: it.imageUrl,
+                    category: it.category,
                     serverBaseUrl: widget.vm.serverConfig.baseUrl,
                     fit: BoxFit.contain,
                     borderRadius: BorderRadius.circular(8),
@@ -962,15 +1202,24 @@ class _SharePosterPageState extends State<SharePosterPage> {
               Positioned(
                 top: 6,
                 left: 6,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.9),
-                    borderRadius: BorderRadius.circular(5),
-                  ),
-                  child: Text(
-                    badge,
-                    style: const TextStyle(fontSize: 9, color: sub),
+                right: 6,
+                child: Align(
+                  alignment: Alignment.topLeft,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.9),
+                      borderRadius: BorderRadius.circular(5),
+                    ),
+                    child: Text(
+                      badge,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 9, color: sub),
+                    ),
                   ),
                 ),
               ),
@@ -988,38 +1237,55 @@ class _SharePosterPageState extends State<SharePosterPage> {
             ),
           ),
           const SizedBox(height: 3),
-          Text(
-            '${it.room} · 陪伴 ${it.heldDays()} 天',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontSize: 9.5, color: mute),
+          Row(
+            children: [
+              Flexible(
+                child: Text(
+                  it.room,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 9.5, color: mute),
+                ),
+              ),
+              Text(
+                ' · 陪伴 ${it.heldDays()} 天',
+                maxLines: 1,
+                softWrap: false,
+                style: const TextStyle(
+                  fontSize: 9.5,
+                  color: mute,
+                  fontFeatures: [FontFeature.tabularFigures()],
+                ),
+              ),
+            ],
           ),
           if (!_hidePrice) ...[
             const SizedBox(height: 8),
             const Divider(color: line, height: 1, thickness: 0.6),
             const SizedBox(height: 6),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(
-                  formatMoney(it.totalInvested),
-                  style: const TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w600,
-                    color: ink,
-                    fontFeatures: [FontFeature.tabularFigures()],
-                  ),
+            _posterMetricPair(
+              primary: Text(
+                formatMoney(it.totalInvested),
+                maxLines: 1,
+                softWrap: false,
+                style: const TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                  color: ink,
+                  fontFeatures: [FontFeature.tabularFigures()],
                 ),
-                Text(
-                  '${formatMoney(it.dailyCost(), decimals: 2)}/天',
-                  style: const TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w600,
-                    color: sage,
-                    fontFeatures: [FontFeature.tabularFigures()],
-                  ),
+              ),
+              secondary: Text(
+                '${formatMoney(it.dailyCost(), decimals: 2)}/天',
+                maxLines: 1,
+                softWrap: false,
+                style: const TextStyle(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w600,
+                  color: sage,
+                  fontFeatures: [FontFeature.tabularFigures()],
                 ),
-              ],
+              ),
             ),
           ],
         ],
@@ -1043,8 +1309,10 @@ class _SharePosterPageState extends State<SharePosterPage> {
 
     final totalVal = items.fold(0.0, (s, i) => s + i.totalInvested);
     final totalDaily = items.fold(0.0, (s, i) => s + i.dailyCost());
-    final maxDays =
-        items.fold(0, (m, i) => i.heldDays() > m ? i.heldDays() : m);
+    final maxDays = items.fold(
+      0,
+      (m, i) => i.heldDays() > m ? i.heldDays() : m,
+    );
 
     return Container(
       width: 380,
@@ -1099,14 +1367,22 @@ class _SharePosterPageState extends State<SharePosterPage> {
               child: Row(
                 children: [
                   _darkStatCell('ITEMS', '${items.length} 件', ink, mute),
-                  const VerticalDivider(color: border, width: 1, thickness: 0.8),
+                  const VerticalDivider(
+                    color: border,
+                    width: 1,
+                    thickness: 0.8,
+                  ),
                   _darkStatCell(
                     _hidePrice ? 'LONGEST' : 'TOTAL VALUE',
                     _hidePrice ? '$maxDays 天' : formatMoney(totalVal),
                     gold,
                     mute,
                   ),
-                  const VerticalDivider(color: border, width: 1, thickness: 0.8),
+                  const VerticalDivider(
+                    color: border,
+                    width: 1,
+                    thickness: 0.8,
+                  ),
                   _darkStatCell(
                     _hidePrice ? 'MODE' : 'DAILY COST',
                     _hidePrice
@@ -1142,6 +1418,7 @@ class _SharePosterPageState extends State<SharePosterPage> {
                     padding: const EdgeInsets.all(3),
                     child: ProductPhotoStage(
                       imageUrl: items[i].imageUrl,
+                      category: items[i].category,
                       serverBaseUrl: widget.vm.serverConfig.baseUrl,
                       fit: BoxFit.contain,
                       borderRadius: BorderRadius.circular(8),
@@ -1152,7 +1429,10 @@ class _SharePosterPageState extends State<SharePosterPage> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Row(
+                        Wrap(
+                          spacing: 5,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
                             Text(
                               (i + 1).toString().padLeft(2, '0'),
@@ -1162,12 +1442,17 @@ class _SharePosterPageState extends State<SharePosterPage> {
                                 color: mute,
                               ),
                             ),
-                            const SizedBox(width: 6),
-                            _darkBadge(items[i].category, const Color(0xFF2A2C32), sub),
-                            if (items[i].channel.isNotEmpty) ...[
-                              const SizedBox(width: 5),
-                              _darkBadge(items[i].channel, const Color(0xFF253530), sage),
-                            ],
+                            _darkBadge(
+                              items[i].category,
+                              const Color(0xFF2A2C32),
+                              sub,
+                            ),
+                            if (items[i].channel.isNotEmpty)
+                              _darkBadge(
+                                items[i].channel,
+                                const Color(0xFF253530),
+                                sage,
+                              ),
                           ],
                         ),
                         const SizedBox(height: 4),
@@ -1182,36 +1467,56 @@ class _SharePosterPageState extends State<SharePosterPage> {
                           ),
                         ),
                         const SizedBox(height: 3),
-                        Text(
-                          '${items[i].room} · ${items[i].container}  ·  陪伴 ${items[i].heldDays()} 天',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 10, color: sub),
+                        Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                '${items[i].room} · ${items[i].container}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 10,
+                                  color: sub,
+                                ),
+                              ),
+                            ),
+                            Text(
+                              '  ·  陪伴 ${items[i].heldDays()} 天',
+                              maxLines: 1,
+                              softWrap: false,
+                              style: const TextStyle(
+                                fontSize: 10,
+                                color: sub,
+                                fontFeatures: [FontFeature.tabularFigures()],
+                              ),
+                            ),
+                          ],
                         ),
                         if (!_hidePrice) ...[
                           const SizedBox(height: 5),
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Text(
-                                formatMoney(items[i].totalInvested),
-                                style: const TextStyle(
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: ink,
-                                  fontFeatures: [FontFeature.tabularFigures()],
-                                ),
+                          _posterMetricPair(
+                            primary: Text(
+                              formatMoney(items[i].totalInvested),
+                              maxLines: 1,
+                              softWrap: false,
+                              style: const TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: ink,
+                                fontFeatures: [FontFeature.tabularFigures()],
                               ),
-                              Text(
-                                '日均 ${formatMoney(items[i].dailyCost(), decimals: 2)}',
-                                style: const TextStyle(
-                                  fontSize: 10.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: sage,
-                                  fontFeatures: [FontFeature.tabularFigures()],
-                                ),
+                            ),
+                            secondary: Text(
+                              '日均 ${formatMoney(items[i].dailyCost(), decimals: 2)}',
+                              maxLines: 1,
+                              softWrap: false,
+                              style: const TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w600,
+                                color: sage,
+                                fontFeatures: [FontFeature.tabularFigures()],
                               ),
-                            ],
+                            ),
                           ),
                         ],
                       ],
@@ -1266,15 +1571,19 @@ class _SharePosterPageState extends State<SharePosterPage> {
           children: [
             Text(label, style: TextStyle(fontSize: 8.5, color: mute)),
             const SizedBox(height: 4),
-            Text(
-              value,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 13.5,
-                fontWeight: FontWeight.w700,
-                color: valColor,
-                fontFeatures: const [FontFeature.tabularFigures()],
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(
+                value,
+                maxLines: 1,
+                softWrap: false,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                  color: valColor,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
               ),
             ),
           ],
@@ -1290,7 +1599,12 @@ class _SharePosterPageState extends State<SharePosterPage> {
         color: bg,
         borderRadius: BorderRadius.circular(5),
       ),
-      child: Text(text, style: TextStyle(fontSize: 9, color: fg)),
+      child: Text(
+        text,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(fontSize: 9, color: fg),
+      ),
     );
   }
 
@@ -1325,9 +1639,8 @@ class _SharePosterPageState extends State<SharePosterPage> {
               ),
               const SizedBox(height: 8),
               Text(
-                _scopeKey == 'all'
-                    ? '我的渡物手账墙'
-                    : '$_scopeTitle · 渡物手账墙',
+                _scopeKey == 'all' ? '我的渡物手账墙' : '$_scopeTitle · 渡物手账墙',
+                textAlign: TextAlign.center,
                 style: const TextStyle(
                   fontSize: 18,
                   fontWeight: FontWeight.w700,
@@ -1395,15 +1708,10 @@ class _SharePosterPageState extends State<SharePosterPage> {
     );
   }
 
-  Widget _stickerWallTile(
-    AssetItem it,
-    double tiltRad,
-    Color ink,
-    Color line,
-  ) {
-    final label = _hidePrice
-        ? '${it.name} · ${it.heldDays()}天'
-        : '${it.name} · ${formatMoney(it.totalInvested)}';
+  Widget _stickerWallTile(AssetItem it, double tiltRad, Color ink, Color line) {
+    final metric = _hidePrice
+        ? '${it.heldDays()}天'
+        : formatMoney(it.totalInvested);
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -1428,6 +1736,7 @@ class _SharePosterPageState extends State<SharePosterPage> {
               borderRadius: BorderRadius.circular(20),
               child: ProductPhotoStage(
                 imageUrl: it.imageUrl,
+                category: it.category,
                 serverBaseUrl: widget.vm.serverConfig.baseUrl,
                 fit: BoxFit.contain,
               ),
@@ -1442,16 +1751,37 @@ class _SharePosterPageState extends State<SharePosterPage> {
             borderRadius: BorderRadius.circular(9),
             border: Border.all(color: line, width: 0.7),
           ),
-          child: Text(
-            label,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: 10,
-              fontWeight: FontWeight.w600,
-              color: ink,
-            ),
+          child: Wrap(
+            alignment: WrapAlignment.center,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 5,
+            runSpacing: 1,
+            children: [
+              Text(
+                it.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w600,
+                  color: ink,
+                ),
+              ),
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  metric,
+                  maxLines: 1,
+                  softWrap: false,
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w600,
+                    color: ink,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
       ],
@@ -1472,33 +1802,89 @@ class _SharePosterPageState extends State<SharePosterPage> {
 
     final prefix = '$_reportYear-';
     final yearBought = widget.vm.allItems
-        .where((i) => i.purchaseDate.startsWith(prefix))
-        .toList()
-      ..sort((a, b) => b.totalInvested.compareTo(a.totalInvested));
+        .where((i) => i.purchaseDate.trim().startsWith(prefix))
+        .toList();
+    if (_hidePrice) {
+      // Order representative items by purchase date when hiding prices.
+      yearBought.sort((a, b) {
+        final byDate = b.purchaseDate.compareTo(a.purchaseDate);
+        if (byDate != 0) return byDate;
+        final byName = a.name.compareTo(b.name);
+        if (byName != 0) return byName;
+        return a.id.compareTo(b.id);
+      });
+    } else {
+      yearBought.sort((a, b) {
+        final byInvested = b.totalInvested.compareTo(a.totalInvested);
+        if (byInvested != 0) return byInvested;
+        final byDate = b.purchaseDate.compareTo(a.purchaseDate);
+        if (byDate != 0) return byDate;
+        return a.id.compareTo(b.id);
+      });
+    }
     final yearRetired = widget.vm.allItems
-        .where((i) =>
-            i.status == ItemStatus.retired && i.retiredDate.startsWith(prefix))
+        .where(
+          (i) =>
+              i.status == ItemStatus.retired &&
+              i.retiredDate.trim().startsWith(prefix),
+        )
         .toList();
 
     final boughtSpend = yearBought.fold(0.0, (s, i) => s + i.totalInvested);
     final retiredRecover = yearRetired.fold(0.0, (s, i) => s + i.recovered);
 
     final activeSortedDays = List<AssetItem>.from(widget.vm.inUseItems)
-      ..sort((a, b) => b.heldDays().compareTo(a.heldDays()));
-    final activeSortedDaily = List<AssetItem>.from(widget.vm.inUseItems)
-      ..sort((a, b) => a.dailyCost().compareTo(b.dailyCost()));
+      ..sort((a, b) {
+        final byDays = b.heldDays().compareTo(a.heldDays());
+        if (byDays != 0) return byDays;
+        final byDate = a.purchaseDate.compareTo(b.purchaseDate);
+        if (byDate != 0) return byDate;
+        return a.id.compareTo(b.id);
+      });
 
     final longest = activeSortedDays.isNotEmpty ? activeSortedDays.first : null;
-    final cheapest =
-        activeSortedDaily.isNotEmpty ? activeSortedDaily.first : null;
+    // Do not compute or show the price-selected cheapest-daily card when hiding prices.
+    AssetItem? cheapest;
+    if (!_hidePrice && widget.vm.inUseItems.isNotEmpty) {
+      final activeSortedDaily = List<AssetItem>.from(widget.vm.inUseItems)
+        ..sort((a, b) {
+          final byDaily = a.dailyCost().compareTo(b.dailyCost());
+          if (byDaily != 0) return byDaily;
+          final byDays = b.heldDays().compareTo(a.heldDays());
+          if (byDays != 0) return byDays;
+          return a.id.compareTo(b.id);
+        });
+      if (activeSortedDaily.first.id != longest?.id) {
+        cheapest = activeSortedDaily.first;
+      }
+    }
 
+    final hasYearPurchases = yearBought.isNotEmpty;
+    final catSource = hasYearPurchases ? yearBought : widget.vm.inUseItems;
     final catMap = <String, double>{};
-    for (final it in (yearBought.isNotEmpty ? yearBought : widget.vm.inUseItems)) {
-      catMap[it.category] = (catMap[it.category] ?? 0) + it.totalInvested;
+    for (final it in catSource) {
+      final cat = it.category.trim().isEmpty ? '未分类' : it.category.trim();
+      final weight = _hidePrice ? 1.0 : it.totalInvested;
+      catMap[cat] = (catMap[cat] ?? 0) + weight;
     }
     final cats = catMap.entries.toList()
-      ..sort((a, b) => b.value.compareTo(a.value));
+      ..sort((a, b) {
+        final byWeight = b.value.compareTo(a.value);
+        if (byWeight != 0) return byWeight;
+        return a.key.compareTo(b.key);
+      });
     final catTotal = cats.fold(0.0, (s, e) => s + e.value);
+
+    // Include the tail so a five-row poster still accounts for every category.
+    final shownCategories = cats.length <= 5
+        ? cats
+        : [
+            ...cats.take(4),
+            MapEntry(
+              '其余 ${cats.length - 4} 类',
+              cats.skip(4).fold(0.0, (s, e) => s + e.value),
+            ),
+          ];
 
     final showcase = yearBought.take(6).toList();
 
@@ -1521,10 +1907,7 @@ class _SharePosterPageState extends State<SharePosterPage> {
                   color: ink3,
                 ),
               ),
-              Text(
-                '$_reportYear 年度物志',
-                style: TextStyle(fontSize: 11, color: ink2),
-              ),
+              Text('渡物 · Duwu', style: TextStyle(fontSize: 11, color: ink2)),
             ],
           ),
           const SizedBox(height: 10),
@@ -1539,7 +1922,9 @@ class _SharePosterPageState extends State<SharePosterPage> {
           ),
           const SizedBox(height: 4),
           Text(
-            '少买一件无用之物，善待身边长伴好物',
+            hasYearPurchases
+                ? '这一年，添了 ${yearBought.length} 件物品，分属 ${cats.length} 个品类。'
+                : '这一年，没有新添物品。',
             style: TextStyle(fontSize: 12, color: ink3),
           ),
           const SizedBox(height: 18),
@@ -1558,20 +1943,25 @@ class _SharePosterPageState extends State<SharePosterPage> {
                   children: [
                     Expanded(
                       child: _annualKpi(
-                        '本年新入',
+                        '本年购入',
                         '${yearBought.length} 件',
-                        _hidePrice ? '¥ ••••' : formatMoney(boughtSpend),
+                        _hidePrice
+                            ? '${yearBought.length} 件'
+                            : formatMoney(boughtSpend),
                         ink,
                         ink3,
                       ),
                     ),
+                    const SizedBox(width: 10),
                     Container(width: 0.7, height: 42, color: line),
-                    const SizedBox(width: 14),
+                    const SizedBox(width: 10),
                     Expanded(
                       child: _annualKpi(
-                        '退役回血',
+                        _hidePrice ? '本年退役' : '本年回血',
                         '${yearRetired.length} 件',
-                        _hidePrice ? '¥ ••••' : formatMoney(retiredRecover),
+                        _hidePrice
+                            ? '${yearRetired.length} 件'
+                            : formatMoney(retiredRecover),
                         sage,
                         ink3,
                       ),
@@ -1585,22 +1975,25 @@ class _SharePosterPageState extends State<SharePosterPage> {
                   children: [
                     Expanded(
                       child: _annualKpi(
-                        '当前在役日均',
+                        _hidePrice ? '当前在役' : '当前在役日均',
                         '${widget.vm.inUseItems.length} 件在役',
                         _hidePrice
-                            ? '¥ ••••/天'
+                            ? '${widget.vm.inUseItems.length} 件'
                             : '${formatMoney(widget.vm.totalDailyCost, decimals: 1)}/天',
                         ink,
                         ink3,
                       ),
                     ),
+                    const SizedBox(width: 10),
                     Container(width: 0.7, height: 42, color: line),
-                    const SizedBox(width: 14),
+                    const SizedBox(width: 10),
                     Expanded(
                       child: _annualKpi(
-                        '心愿单省下',
+                        _hidePrice ? '累计放弃心愿' : '心愿累计省下',
                         '放弃 ${widget.vm.resistedCount} 件',
-                        _hidePrice ? '¥ ••••' : formatMoney(widget.vm.savedAmount),
+                        _hidePrice
+                            ? '${widget.vm.resistedCount} 件'
+                            : formatMoney(widget.vm.savedAmount),
                         sage,
                         ink3,
                       ),
@@ -1627,15 +2020,15 @@ class _SharePosterPageState extends State<SharePosterPage> {
                       ink3: ink3,
                     ),
                   ),
-                if (longest != null && cheapest != null) const SizedBox(width: 10),
+                if (longest != null && cheapest != null)
+                  const SizedBox(width: 10),
                 if (cheapest != null)
                   Expanded(
                     child: _annualHighlightCard(
-                      label: '最具性价比',
+                      label: '日均成本最低',
                       item: cheapest,
-                      metric: _hidePrice
-                          ? '低成本长伴'
-                          : '${formatMoney(cheapest.dailyCost(), decimals: 2)}/天',
+                      metric:
+                          '${formatMoney(cheapest.dailyCost(), decimals: 2)}/天',
                       card: card,
                       line: line,
                       ink: ink,
@@ -1659,24 +2052,44 @@ class _SharePosterPageState extends State<SharePosterPage> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    yearBought.isNotEmpty ? '$_reportYear 购入品类分布' : '在役品类分布',
+                    hasYearPurchases
+                        ? (_hidePrice
+                              ? '$_reportYear 购入品类分布（按件数）'
+                              : '$_reportYear 购入品类分布')
+                        : (_hidePrice ? '当前在役品类（按件数）' : '当前在役品类（按投入）'),
                     style: const TextStyle(
-                        fontSize: 12, fontWeight: FontWeight.w600, color: ink),
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: ink,
+                    ),
                   ),
+                  if (!hasYearPurchases) ...[
+                    const SizedBox(height: 3),
+                    Text(
+                      '$_reportYear 年没有新购物品，以下汇总目前的在役物品。',
+                      style: const TextStyle(fontSize: 10.5, color: ink3),
+                    ),
+                  ],
                   const SizedBox(height: 10),
-                  for (final e in cats.take(5)) ...[
+                  for (final e in shownCategories) ...[
                     Row(
                       children: [
                         SizedBox(
-                          width: 44,
-                          child: Text(e.key,
-                              style: const TextStyle(fontSize: 11.5, color: ink2)),
+                          width: 72,
+                          child: Text(
+                            e.key,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            softWrap: false,
+                            style: const TextStyle(fontSize: 11.5, color: ink2),
+                          ),
                         ),
+                        const SizedBox(width: 8),
                         Expanded(
                           child: ClipRRect(
                             borderRadius: BorderRadius.circular(4),
                             child: LinearProgressIndicator(
-                              value: (e.value / catTotal).clamp(0.02, 1.0),
+                              value: (e.value / catTotal).clamp(0.0, 1.0),
                               minHeight: 7,
                               backgroundColor: const Color(0xFFEDEAE2),
                               valueColor: const AlwaysStoppedAnimation(ink),
@@ -1684,12 +2097,30 @@ class _SharePosterPageState extends State<SharePosterPage> {
                           ),
                         ),
                         const SizedBox(width: 8),
-                        Text(
-                          '${(e.value / catTotal * 100).round()}%',
-                          style: const TextStyle(
-                            fontSize: 11,
-                            color: ink3,
-                            fontFeatures: [FontFeature.tabularFigures()],
+                        ConstrainedBox(
+                          constraints: BoxConstraints(
+                            minWidth: _hidePrice ? 42 : 34,
+                            maxWidth: _hidePrice ? 72 : 48,
+                          ),
+                          child: Align(
+                            alignment: Alignment.centerRight,
+                            widthFactor: 1,
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerRight,
+                              child: Text(
+                                _hidePrice
+                                    ? '${e.value.round()} 件'
+                                    : '${(e.value / catTotal * 100).round()}%',
+                                maxLines: 1,
+                                softWrap: false,
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  color: ink3,
+                                  fontFeatures: [FontFeature.tabularFigures()],
+                                ),
+                              ),
+                            ),
                           ),
                         ),
                       ],
@@ -1704,12 +2135,16 @@ class _SharePosterPageState extends State<SharePosterPage> {
           if (showcase.isNotEmpty) ...[
             const SizedBox(height: 14),
             Text(
-              '$_reportYear 代表新入物品',
+              _hidePrice ? '本年新物 · 最近购入' : '本年新物 · 按投入排序',
               style: const TextStyle(
-                  fontSize: 12, fontWeight: FontWeight.w600, color: ink),
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: ink,
+              ),
             ),
             const SizedBox(height: 8),
             GridView.builder(
+              padding: EdgeInsets.zero,
               shrinkWrap: true,
               physics: const NeverScrollableScrollPhysics(),
               gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
@@ -1733,6 +2168,7 @@ class _SharePosterPageState extends State<SharePosterPage> {
                       Expanded(
                         child: ProductPhotoStage(
                           imageUrl: it.imageUrl,
+                          category: it.category,
                           serverBaseUrl: widget.vm.serverConfig.baseUrl,
                           fit: BoxFit.contain,
                           borderRadius: BorderRadius.circular(8),
@@ -1744,7 +2180,10 @@ class _SharePosterPageState extends State<SharePosterPage> {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
-                            fontSize: 10.5, fontWeight: FontWeight.w500, color: ink),
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w500,
+                          color: ink,
+                        ),
                       ),
                     ],
                   ),
@@ -1757,11 +2196,18 @@ class _SharePosterPageState extends State<SharePosterPage> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text('渡物 · Duwu',
-                  style: TextStyle(
-                      fontSize: 11.5, fontWeight: FontWeight.w600, color: ink2)),
-              Text('Generated $_ymLabel',
-                  style: TextStyle(fontSize: 10.5, color: ink3)),
+              Text(
+                '渡物 · Duwu',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                  color: ink2,
+                ),
+              ),
+              Text(
+                '生成于 $_ymLabel',
+                style: TextStyle(fontSize: 10.5, color: ink3),
+              ),
             ],
           ),
         ],
@@ -1781,19 +2227,34 @@ class _SharePosterPageState extends State<SharePosterPage> {
       children: [
         Text(title, style: TextStyle(fontSize: 11, color: subColor)),
         const SizedBox(height: 4),
-        Text(
-          value,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            fontSize: 17,
-            fontWeight: FontWeight.w700,
-            color: valColor,
-            fontFeatures: const [FontFeature.tabularFigures()],
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Text(
+            value,
+            maxLines: 1,
+            softWrap: false,
+            style: TextStyle(
+              fontSize: 17,
+              fontWeight: FontWeight.w700,
+              color: valColor,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
           ),
         ),
-        const SizedBox(height: 2),
-        Text(sub, style: TextStyle(fontSize: 10.5, color: subColor)),
+        if (!_hidePrice) ...[
+          const SizedBox(height: 2),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              sub,
+              maxLines: 1,
+              softWrap: false,
+              style: TextStyle(fontSize: 10.5, color: subColor),
+            ),
+          ),
+        ],
       ],
     );
   }
@@ -1824,15 +2285,24 @@ class _SharePosterPageState extends State<SharePosterPage> {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
-                fontSize: 13, fontWeight: FontWeight.w600, color: ink),
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color: ink,
+            ),
           ),
           const SizedBox(height: 2),
-          Text(
-            metric,
-            style: TextStyle(
-              fontSize: 11.5,
-              color: ink3,
-              fontFeatures: const [FontFeature.tabularFigures()],
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              metric,
+              maxLines: 1,
+              softWrap: false,
+              style: TextStyle(
+                fontSize: 11.5,
+                color: ink3,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
             ),
           ),
         ],

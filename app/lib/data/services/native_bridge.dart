@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import 'file_export.dart';
 import 'media_integrity.dart';
 
 const String kDefaultShareImageErrorMessage = '无法读取分享的图片，请先保存到相册后再从应用内选图';
@@ -195,6 +196,9 @@ class NativeBridgeService {
   /// Whether the current platform supports Android home widget synchronization.
   bool get supportsHomeWidgets => _isAndroid;
 
+  /// Whether the current platform supports Android local notifications.
+  bool get supportsLocalNotifications => _isAndroid;
+
   void init() {
     _channel.setMethodCallHandler(_handleIncomingCall);
   }
@@ -227,12 +231,12 @@ class NativeBridgeService {
   }
 
   Future<bool> requestNotificationPermission() async {
-    if (!Platform.isAndroid) return true;
+    if (!_isAndroid) return false;
     try {
       final granted = await _channel.invokeMethod<bool>(
         'requestNotificationPermission',
       );
-      return granted ?? true;
+      return granted == true;
     } catch (_) {
       return false;
     }
@@ -247,18 +251,24 @@ class NativeBridgeService {
     } catch (_) {}
   }
 
-  Future<void> showTestNotification({
+  Future<bool> showTestNotification({
     String title = '渡物 · 轻提醒已就绪',
     String body = '保修到期、心愿冷静期满与耗材保养将按时提醒你。',
   }) async {
-    if (!Platform.isAndroid) return;
+    if (!_isAndroid) return false;
     try {
-      await _channel.invokeMethod<void>('showNotificationNow', {
-        'id': 900001,
-        'title': title,
-        'body': body,
-      });
-    } catch (_) {}
+      final delivered = await _channel.invokeMethod<bool>(
+        'showNotificationNow',
+        {
+          'id': 900001,
+          'title': title,
+          'body': body,
+        },
+      );
+      return delivered == true;
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<NativeWidgetState> getWidgetState() async {
@@ -342,15 +352,14 @@ class NativeBridgeService {
     required String fileName,
     required String mimeType,
   }) async {
-    if (!Platform.isAndroid) {
+    if (!_isAndroid) {
       throw UnsupportedError('仅支持 Android 端导出下载');
     }
-    final loc = await _channel.invokeMethod<String>('saveFileToDownloads', {
+    return saveNativeFile(_channel, 'saveFileToDownloads', {
       'bytes': bytes,
       'fileName': fileName,
       'mimeType': mimeType,
     });
-    return loc ?? '下载/$fileName';
   }
 
   /// Writes [text] to the Android system clipboard via the native bridge.

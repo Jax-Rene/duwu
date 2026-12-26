@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 
 import '../../../data/repositories/duwu_repository.dart';
 import '../../../data/services/api_client.dart';
+import '../../../data/services/file_export.dart';
 import '../../../data/services/native_bridge.dart';
 import '../../../data/services/update_service.dart';
 import '../../core/clipboard.dart';
@@ -59,6 +60,7 @@ class _SettingsPageState extends State<SettingsPage> {
   bool _aiError = false;
 
   bool _checkingUpdate = false;
+  bool _sendingTestNotification = false;
   bool _exportingBackup = false;
   bool _importingBackup = false;
   bool _cleaningUploads = false;
@@ -177,6 +179,7 @@ class _SettingsPageState extends State<SettingsPage> {
     return _testing ||
         _savingAi ||
         _checkingUpdate ||
+        _sendingTestNotification ||
         _exportingBackup ||
         _importingBackup ||
         _cleaningUploads ||
@@ -767,6 +770,31 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
+  Future<void> _sendTestNotification() async {
+    if (_sendingTestNotification) return;
+    final bridge = NativeBridgeService.instance;
+    setState(() => _sendingTestNotification = true);
+    try {
+      final String message;
+      if (!bridge.supportsLocalNotifications) {
+        message = '测试提醒仅支持 Android';
+      } else if (!await bridge.requestNotificationPermission()) {
+        message = '未获得通知权限，请在系统设置中允许渡物发送通知';
+      } else {
+        if (!mounted) return;
+        message = await bridge.showTestNotification()
+            ? '已发送测试通知'
+            : '通知未发出，请检查系统通知和「渡物轻提醒」开关';
+      }
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..removeCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(message)));
+    } finally {
+      if (mounted) setState(() => _sendingTestNotification = false);
+    }
+  }
+
   Future<bool> _confirmImportBackupDialog(
     int items,
     int wishes,
@@ -1027,8 +1055,10 @@ class _SettingsPageState extends State<SettingsPage> {
       if (mounted) {
         ScaffoldMessenger.of(
           context,
-        ).showSnackBar(SnackBar(content: Text('完整 ZIP 备份（含图片）已保存到 $loc')));
+        ).showSnackBar(SnackBar(content: Text('完整备份已保存到$loc')));
       }
+    } on ExportCancelled {
+      return;
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1058,8 +1088,10 @@ class _SettingsPageState extends State<SettingsPage> {
       if (mounted) {
         ScaffoldMessenger.of(
           context,
-        ).showSnackBar(SnackBar(content: Text('CSV 表格已保存到 $loc')));
+        ).showSnackBar(SnackBar(content: Text('CSV 表格已保存到$loc')));
       }
+    } on ExportCancelled {
+      return;
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1896,19 +1928,9 @@ class _SettingsPageState extends State<SettingsPage> {
                           ),
                         ),
                         SpecRow(
-                          label: '发送一条测试提醒',
-                          value: '测试',
-                          onTap: () async {
-                            await NativeBridgeService.instance
-                                .requestNotificationPermission();
-                            await NativeBridgeService.instance
-                                .showTestNotification();
-                            if (context.mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(content: Text('已发送测试通知')),
-                              );
-                            }
-                          },
+                          label: '测试提醒',
+                          value: _sendingTestNotification ? '发送中...' : '发送',
+                          onTap: _sendTestNotification,
                         ),
                       ],
                     ],
@@ -1932,7 +1954,7 @@ class _SettingsPageState extends State<SettingsPage> {
                       showDivider: false,
                     ),
                     SpecRow(
-                      label: '检查更新（自动加速下载安装）',
+                      label: '应用更新',
                       value: _checkingUpdate ? '正在检查...' : '立即检查',
                       onTap: _manualCheckUpdate,
                     ),
@@ -1942,7 +1964,7 @@ class _SettingsPageState extends State<SettingsPage> {
               const SizedBox(height: 24),
 
               Text(
-                '数据主权与外观',
+                '数据与外观',
                 style: TextStyle(fontSize: 12.5, color: c.inkTertiary),
               ),
               const SizedBox(height: 8),
@@ -1963,8 +1985,8 @@ class _SettingsPageState extends State<SettingsPage> {
                       },
                     ),
                     SpecRow(
-                      label: '桌面小组件（2×2 静物 · 4×2 日均 · 4×2 心愿）',
-                      value: '去配置',
+                      label: '桌面小组件',
+                      value: '配置',
                       onTap: () {
                         Navigator.of(context).push(
                           CupertinoPageRoute(
@@ -1978,8 +2000,8 @@ class _SettingsPageState extends State<SettingsPage> {
                       },
                     ),
                     SpecRow(
-                      label: '生成藏品与年度长图分享（4 套风格）',
-                      value: '去生成',
+                      label: '藏品与年度长图',
+                      value: '制作',
                       onTap: () {
                         Navigator.of(context).push(
                           CupertinoPageRoute(

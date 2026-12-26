@@ -1,3 +1,16 @@
+/// Returns the signed calendar-day difference (`to - from`) by projecting each
+/// local Y/M/D date onto UTC midnight without converting the instant to UTC.
+int calendarDayDiff(DateTime from, DateTime to) {
+  final fromDay = DateTime.utc(from.year, from.month, from.day);
+  final toDay = DateTime.utc(to.year, to.month, to.day);
+  return toDay.difference(fromDay).inDays;
+}
+
+/// Shifts [date] by [days] calendar days on the UTC calendar grid so DST
+/// transitions never shift the resulting Y/M/D date.
+DateTime addCalendarDays(DateTime date, int days) =>
+    DateTime.utc(date.year, date.month, date.day + days);
+
 enum ItemStatus {
   active('active'),
   idle('idle'),
@@ -56,12 +69,12 @@ class ItemExtra {
   }
 
   Map<String, dynamic> toJson() => {
-        'id': id,
-        'itemId': itemId,
-        'name': name,
-        'amount': amount,
-        'date': date,
-      };
+    'id': id,
+    'itemId': itemId,
+    'name': name,
+    'amount': amount,
+    'date': date,
+  };
 }
 
 /// Core zero-maintenance daily-depreciation personal asset model.
@@ -104,7 +117,8 @@ class AssetItem {
   final String serialNumber;
   final String channel;
   final String note;
-  final String imageUrl; // asset:..., /uploads/..., or absolute URL / local path
+  final String
+  imageUrl; // asset:..., /uploads/..., or absolute URL / local path
   final List<String> receiptUrls; // invoice / warranty card / SN photos
   final int maintenanceDays; // optional periodic maintenance/consumable cycle
   final String lastMaintainedDate; // YYYY-MM-DD
@@ -119,13 +133,12 @@ class AssetItem {
   double get netCost => (totalInvested - recovered).clamp(0.0, double.infinity);
 
   int heldDays([DateTime? reference]) {
-    final start = DateTime.tryParse(purchaseDate) ?? DateTime.now();
+    final now = reference ?? DateTime.now();
+    final start = DateTime.tryParse(purchaseDate) ?? now;
     final end = (status == ItemStatus.retired && retiredDate.isNotEmpty)
-        ? (DateTime.tryParse(retiredDate) ?? reference ?? DateTime.now())
-        : (reference ?? DateTime.now());
-    final diff = DateTime(end.year, end.month, end.day)
-        .difference(DateTime(start.year, start.month, start.day))
-        .inDays;
+        ? (DateTime.tryParse(retiredDate) ?? now)
+        : now;
+    final diff = calendarDayDiff(start, end);
     return diff < 1 ? 1 : diff;
   }
 
@@ -139,24 +152,21 @@ class AssetItem {
     final end = DateTime.tryParse(warrantyEnd);
     if (end == null) return null;
     final now = reference ?? DateTime.now();
-    return DateTime(end.year, end.month, end.day)
-        .difference(DateTime(now.year, now.month, now.day))
-        .inDays;
+    return calendarDayDiff(now, end);
   }
 
   /// Returns days remaining until next scheduled maintenance/consumable swap,
   /// or `null` if maintenance cycle is disabled (`maintenanceDays <= 0`).
   int? maintenanceDaysLeft([DateTime? reference]) {
     if (maintenanceDays <= 0 || status == ItemStatus.retired) return null;
-    final baseStr = lastMaintainedDate.isNotEmpty ? lastMaintainedDate : purchaseDate;
+    final baseStr = lastMaintainedDate.isNotEmpty
+        ? lastMaintainedDate
+        : purchaseDate;
     final base = DateTime.tryParse(baseStr);
     if (base == null) return null;
-    final nextDue = DateTime(base.year, base.month, base.day)
-        .add(Duration(days: maintenanceDays));
+    final nextDue = addCalendarDays(base, maintenanceDays);
     final now = reference ?? DateTime.now();
-    return nextDue
-        .difference(DateTime(now.year, now.month, now.day))
-        .inDays;
+    return calendarDayDiff(now, nextDue);
   }
 
   bool isMaintenanceDue([DateTime? reference]) {
@@ -168,7 +178,7 @@ class AssetItem {
     if (status == ItemStatus.retired) return false;
     if (status == ItemStatus.idle) return true;
     final left = warrantyDaysLeft(reference);
-    if (left != null && left > 0 && left <= 45) return true;
+    if (left != null && left >= 0 && left <= 45) return true;
     return isMaintenanceDue(reference);
   }
 
@@ -259,27 +269,27 @@ class AssetItem {
   }
 
   Map<String, dynamic> toJson() => {
-        'id': id,
-        'name': name,
-        'brand': brand,
-        'category': category,
-        'price': price,
-        'purchaseDate': purchaseDate,
-        'status': status.value,
-        'room': room,
-        'container': container,
-        'warrantyEnd': warrantyEnd,
-        'serialNumber': serialNumber,
-        'channel': channel,
-        'note': note,
-        'imageUrl': imageUrl,
-        'receiptUrls': receiptUrls,
-        'maintenanceDays': maintenanceDays,
-        'lastMaintainedDate': lastMaintainedDate,
-        'recovered': recovered,
-        'retiredDate': retiredDate,
-        'retiredReason': retiredReason,
-        'hidden': hidden,
-        'extras': extras.map((e) => e.toJson()).toList(),
-      };
+    'id': id,
+    'name': name,
+    'brand': brand,
+    'category': category,
+    'price': price,
+    'purchaseDate': purchaseDate,
+    'status': status.value,
+    'room': room,
+    'container': container,
+    'warrantyEnd': warrantyEnd,
+    'serialNumber': serialNumber,
+    'channel': channel,
+    'note': note,
+    'imageUrl': imageUrl,
+    'receiptUrls': receiptUrls,
+    'maintenanceDays': maintenanceDays,
+    'lastMaintainedDate': lastMaintainedDate,
+    'recovered': recovered,
+    'retiredDate': retiredDate,
+    'retiredReason': retiredReason,
+    'hidden': hidden,
+    'extras': extras.map((e) => e.toJson()).toList(),
+  };
 }

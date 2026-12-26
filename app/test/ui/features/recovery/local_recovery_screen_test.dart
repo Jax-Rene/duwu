@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:duwu_app/data/services/file_export.dart';
 import 'package:duwu_app/data/services/local_storage.dart';
 import 'package:duwu_app/ui/core/theme.dart';
 import 'package:duwu_app/ui/features/recovery/local_recovery_screen.dart';
@@ -98,6 +99,7 @@ void main() {
         String? savedMimeType;
         var saveCalls = 0;
         var failSave = false;
+        var cancelSave = false;
 
         await tester.pumpWidget(
           wrapScreen(
@@ -112,6 +114,7 @@ void main() {
                     required mimeType,
                   }) async {
                     saveCalls++;
+                    if (cancelSave) throw const ExportCancelled();
                     if (failSave) throw Exception('RAW_SAVE_FAILURE_SECRET');
                     savedBytes = bytes;
                     savedFileName = fileName;
@@ -149,6 +152,16 @@ void main() {
         expect(exportedText, isNot(contains('secret-token-must-not-export')));
         expect(exportedText, isNot(contains('https://secret.local')));
         expect(find.textContaining('已导出本机原始记录'), findsOneWidget);
+
+        cancelSave = true;
+        await tester.tap(find.text('导出本机记录'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('确认导出'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('已取消导出'), findsOneWidget);
+        expect(find.textContaining('已导出本机原始记录'), findsNothing);
+        expect(find.textContaining('导出失败'), findsNothing);
+        cancelSave = false;
 
         // Save error must not leak internal exception details.
         failSave = true;

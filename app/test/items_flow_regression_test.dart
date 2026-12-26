@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:duwu_app/data/services/api_client.dart';
 import 'package:duwu_app/data/services/local_storage.dart';
+import 'package:duwu_app/data/services/native_bridge.dart';
 import 'package:duwu_app/domain/models/item.dart';
 import 'package:duwu_app/domain/models/wish.dart';
 import 'package:duwu_app/ui/core/formatters.dart';
@@ -15,6 +16,7 @@ import 'package:duwu_app/ui/features/items/items_page.dart';
 import 'package:duwu_app/ui/features/items/order_import_page.dart';
 import 'package:duwu_app/ui/features/settings/settings_page.dart';
 import 'package:duwu_app/ui/features/shell/home_shell.dart';
+import 'package:duwu_app/ui/features/stats/stats_page.dart';
 import 'package:duwu_app/ui/features/wish/wish_page.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -29,6 +31,7 @@ class _FakeAppViewModel extends ChangeNotifier implements AppViewModel {
     List<WishItem>? initialArchivedWishes,
     bool serverConfigured = false,
     ServerConfig? serverConfig,
+    this.reminderSettings = const ReminderSettings(enabled: false),
     this.lastSyncError,
     this.serverConfigWarning,
     this.pendingSyncCount = 0,
@@ -143,8 +146,7 @@ class _FakeAppViewModel extends ChangeNotifier implements AppViewModel {
   int get unuploadedLocalMediaCount => 0;
 
   @override
-  ReminderSettings get reminderSettings =>
-      const ReminderSettings(enabled: false);
+  final ReminderSettings reminderSettings;
 
   @override
   ThemeMode get themeMode => ThemeMode.light;
@@ -484,6 +486,14 @@ class _FakeAppViewModel extends ChangeNotifier implements AppViewModel {
   }
 
   @override
+  Future<Uint8List> downloadBackupZip() async =>
+      Uint8List.fromList([80, 75, 3, 4]);
+
+  @override
+  Future<Uint8List> downloadExportCsv() async =>
+      Uint8List.fromList('name,price'.codeUnits);
+
+  @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
@@ -588,6 +598,44 @@ const List<int> _kTinyPngBytes = <int>[
 ];
 
 void main() {
+  testWidgets('stats rows scroll above the floating dock and system inset', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1;
+    tester.view.padding = const FakeViewPadding(bottom: 32);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPadding);
+    final vm = _FakeAppViewModel();
+    await tester.pumpWidget(
+      _wrapLocalizedApp(HomeShell(vm: vm), textScale: 1.2),
+    );
+    await tester.pumpAndSettle();
+    final dock = find.ancestor(
+      of: find.text('空间'),
+      matching: find.byType(LiquidGlassSurface),
+    );
+    await tester.tap(find.descendant(of: dock, matching: find.text('统计')));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 2));
+    final viewport = find.descendant(
+      of: find.byType(StatsPage),
+      matching: find.byType(CustomScrollView),
+    );
+    expect(viewport, findsOneWidget);
+    final bottom = tester.getBottomLeft(viewport).dy;
+    expect(bottom, lessThanOrEqualTo(tester.getTopLeft(dock).dy - 6));
+    expect(
+      bottom,
+      lessThanOrEqualTo(
+        tester.getTopLeft(find.byType(LiquidGlassAddButton)).dy - 6,
+      ),
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   group('Launcher shortcuts', () {
     Future<_FakeAppViewModel> openShell(WidgetTester tester) async {
       SharedPreferences.setMockInitialValues({});
@@ -3166,4 +3214,110 @@ void main() {
       }
     },
   );
+
+  for (final row in const [
+    (label: '下载完整备份包（.zip 含全部图片）', busy: '打包中...', type: 'application/zip'),
+    (label: '导出物品清单表格（.csv）', busy: '导出中...', type: 'text/csv'),
+  ]) {
+    testWidgets('SettingsPage allows retry after cancelling ${row.type}', (
+      t,
+    ) async {
+      const channel = MethodChannel(NativeBridgeService.channelName);
+      final messenger = t.binding.defaultBinaryMessenger;
+      final calls = <MethodCall>[];
+      final picker = Completer<void>();
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method != 'saveFileToDownloads') return null;
+        calls.add(call);
+        if (calls.length == 1) {
+          await picker.future;
+          throw PlatformException(code: 'SAVE_CANCELLED');
+        }
+        return '所选位置';
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final vm = _FakeAppViewModel(
+        serverConfig: const ServerConfig(
+          baseUrl: 'https://duwu.example.com',
+          apiToken: 'tok',
+        ),
+      );
+      await t.pumpWidget(_wrapLocalizedApp(SettingsPage(vm: vm)));
+      await t.pumpAndSettle();
+      final button = find.text(row.label);
+      await t.scrollUntilVisible(
+        button,
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await t.ensureVisible(button);
+      await t.pumpAndSettle();
+      await t.tap(button);
+      await t.pump();
+      expect(find.text(row.busy), findsOneWidget);
+      await t.tap(button);
+      await t.pump();
+      expect(calls.single.arguments['mimeType'], row.type);
+      picker.complete();
+      await t.pumpAndSettle();
+      expect(find.byType(SnackBar), findsNothing);
+      expect(find.text(row.busy), findsNothing);
+      await t.tap(button);
+      await t.pumpAndSettle();
+      expect(calls, hasLength(2));
+      expect(find.textContaining('已保存到所选位置'), findsOneWidget);
+      expect(t.takeException(), isNull);
+    });
+  }
+
+  for (final run in const [
+    (allowed: false, posted: false, feedback: '未获得通知权限'),
+    (allowed: true, posted: false, feedback: '通知未发出'),
+    (allowed: true, posted: true, feedback: '已发送测试通知'),
+  ]) {
+    testWidgets('test notification feedback: ${run.feedback}', (t) async {
+      const channel = MethodChannel(NativeBridgeService.channelName);
+      final messenger = t.binding.defaultBinaryMessenger;
+      var permissionCalls = 0;
+      var sends = 0;
+      final permission = Completer<bool>();
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'requestNotificationPermission') {
+          permissionCalls++;
+          return permission.future;
+        }
+        if (call.method == 'showNotificationNow') {
+          sends++;
+          return run.posted;
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final vm = _FakeAppViewModel(
+        reminderSettings: const ReminderSettings(enabled: true),
+      );
+      await t.pumpWidget(_wrapLocalizedApp(SettingsPage(vm: vm)));
+      await t.pumpAndSettle();
+      final button = find.text('测试提醒');
+      await t.scrollUntilVisible(
+        button,
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await t.ensureVisible(button);
+      await t.pumpAndSettle();
+      await t.tap(button);
+      await t.pump();
+      await t.tap(button);
+      await t.pump();
+      expect(permissionCalls, 1);
+      expect(sends, 0);
+      permission.complete(run.allowed);
+      await t.pumpAndSettle();
+      expect(sends, run.allowed ? 1 : 0);
+      expect(find.textContaining(run.feedback), findsOneWidget);
+      expect(find.text('发送中...'), findsNothing);
+      expect(t.takeException(), isNull);
+    });
+  }
 }

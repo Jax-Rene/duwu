@@ -14,6 +14,32 @@ import '../../core/widgets.dart';
 import '../app_view_model.dart';
 import 'add_item_sheet.dart';
 
+/// Formats the warranty status line for [item] at [reference].
+String formatWarrantyStatusText(AssetItem item, [DateTime? reference]) {
+  final wl = item.warrantyDaysLeft(reference);
+  if (wl == 99999) return '终身质保';
+  if (wl == null) return '无记录';
+  if (wl > 0) return '${item.warrantyEnd}（剩 $wl 天）';
+  if (wl == 0) return '${item.warrantyEnd}（今日到期）';
+  return '已过保（${item.warrantyEnd}）';
+}
+
+/// Returns whether the warranty row should be highlighted as needing attention.
+bool shouldHighlightWarranty(AssetItem item, [DateTime? reference]) {
+  if (item.status == ItemStatus.retired) return false;
+  final wl = item.warrantyDaysLeft(reference);
+  return wl != null && wl >= 0 && wl <= 45;
+}
+
+/// Formats the maintenance cycle status line for [item] at [reference].
+String formatMaintenanceStatusText(AssetItem item, [DateTime? reference]) {
+  final maintLeft = item.maintenanceDaysLeft(reference);
+  if (maintLeft == null) return '';
+  if (maintLeft > 0) return '每 ${item.maintenanceDays} 天 · 剩 $maintLeft 天';
+  if (maintLeft == 0) return '每 ${item.maintenanceDays} 天 · 今日到期';
+  return '每 ${item.maintenanceDays} 天 · 已到期 ${-maintLeft} 天';
+}
+
 class ItemDetailPage extends StatelessWidget {
   const ItemDetailPage({super.key, required this.vm, required this.itemId});
 
@@ -37,23 +63,11 @@ class ItemDetailPage extends StatelessWidget {
           );
         }
 
-        final daily = item.dailyCost();
-        final days = item.heldDays();
-        final wl = item.warrantyDaysLeft();
-        final warrantyText = wl == 99999
-            ? '终身质保'
-            : wl == null
-            ? '无记录'
-            : wl > 0
-            ? '${item.warrantyEnd}（剩 $wl 天）'
-            : '已过保（${item.warrantyEnd}）';
-
-        final maintLeft = item.maintenanceDaysLeft();
-        final maintText = maintLeft == null
-            ? ''
-            : maintLeft <= 0
-            ? '每 ${item.maintenanceDays} 天 · 已到期 ${-maintLeft} 天'
-            : '每 ${item.maintenanceDays} 天 · 剩 $maintLeft 天';
+        final now = DateTime.now();
+        final daily = item.dailyCost(now);
+        final days = item.heldDays(now);
+        final warrantyText = formatWarrantyStatusText(item, now);
+        final maintText = formatMaintenanceStatusText(item, now);
 
         return Scaffold(
           backgroundColor: c.canvas,
@@ -327,7 +341,7 @@ class ItemDetailPage extends StatelessWidget {
                     SpecRow(
                       label: '保修期限',
                       value: warrantyText,
-                      valueColor: (wl != null && wl > 0 && wl <= 45)
+                      valueColor: shouldHighlightWarranty(item, now)
                           ? c.ochre
                           : null,
                     ),
@@ -336,7 +350,7 @@ class ItemDetailPage extends StatelessWidget {
                       SpecRow(
                         label: '保养 / 耗材',
                         value: maintText,
-                        valueColor: item.isMaintenanceDue() ? c.ochre : null,
+                        valueColor: item.isMaintenanceDue(now) ? c.ochre : null,
                         actionLabel: '打卡',
                         onTap: () async {
                           try {

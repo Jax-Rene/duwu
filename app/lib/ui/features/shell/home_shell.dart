@@ -481,6 +481,7 @@ class _HomeShellState extends State<HomeShell> {
   Widget build(BuildContext context) {
     final c = context.g;
     final bottomPad = MediaQuery.paddingOf(context).bottom;
+    const dockHeight = 58.0;
     final dockBottom = bottomPad + 12.0;
     final pages = [
       ItemsPage(
@@ -489,7 +490,11 @@ class _HomeShellState extends State<HomeShell> {
         isActiveTab: _index == 0,
       ),
       SpacesPage(vm: widget.vm),
-      StatsPage(vm: widget.vm),
+      // Keep every row of figures above the controls throughout a scroll.
+      Padding(
+        padding: EdgeInsets.only(bottom: dockBottom + dockHeight + 8),
+        child: StatsPage(vm: widget.vm),
+      ),
       WishPage(vm: widget.vm),
     ];
 
@@ -502,7 +507,7 @@ class _HomeShellState extends State<HomeShell> {
         backgroundColor: c.canvas,
         body: Stack(
           children: [
-            // Full-bleed scrollable pages flowing directly behind translucent Liquid Glass dock
+            // Each tab owns its scroll viewport.
             IndexedStack(index: _index, children: pages),
 
             // Frosted scrim + staggered spring Speed Dial pills
@@ -525,7 +530,7 @@ class _HomeShellState extends State<HomeShell> {
                 children: [
                   Expanded(
                     child: SizedBox(
-                      height: 58,
+                      height: dockHeight,
                       child: LiquidGlassSurface(
                         borderRadius: 29,
                         padding: const EdgeInsets.symmetric(horizontal: 6),
@@ -562,6 +567,7 @@ class _HomeShellState extends State<HomeShell> {
                   ),
                   const SizedBox(width: 10),
                   LiquidGlassAddButton(
+                    size: dockHeight,
                     isOpen: _dialOpen,
                     tooltip: _index == 3 ? '添加心愿' : '添加物品',
                     onPressed: _toggleDial,
@@ -599,7 +605,7 @@ class _HomeShellState extends State<HomeShell> {
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 220),
           curve: Curves.easeOutCubic,
-          height: 46,
+          height: 48,
           decoration: selected
               ? BoxDecoration(
                   gradient: LinearGradient(
@@ -636,25 +642,32 @@ class _HomeShellState extends State<HomeShell> {
                   color: Colors.transparent,
                   borderRadius: BorderRadius.circular(23),
                 ),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(
-                selected ? activeIcon : icon,
-                size: 20,
-                color: selected ? c.ink : inactiveColor,
+          child: Semantics(
+            button: true,
+            selected: selected,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    selected ? activeIcon : icon,
+                    size: 20,
+                    color: selected ? c.ink : inactiveColor,
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                      color: selected ? c.ink : inactiveColor,
+                      height: 1.1,
+                    ),
+                  ),
+                ],
               ),
-              const SizedBox(height: 2),
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: 10.5,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-                  color: selected ? c.ink : inactiveColor,
-                  height: 1.1,
-                ),
-              ),
-            ],
+            ),
           ),
         ),
       ),

@@ -42,11 +42,9 @@ class WishItem {
   final WishStatus status;
 
   int waitedDays([DateTime? reference]) {
-    final start = DateTime.tryParse(createdDate) ?? DateTime.now();
     final now = reference ?? DateTime.now();
-    final diff = DateTime(now.year, now.month, now.day)
-        .difference(DateTime(start.year, start.month, start.day))
-        .inDays;
+    final start = DateTime.tryParse(createdDate) ?? now;
+    final diff = calendarDayDiff(start, now);
     return diff < 1 ? 1 : diff;
   }
 
@@ -104,17 +102,17 @@ class WishItem {
   }
 
   Map<String, dynamic> toJson() => {
-        'id': id,
-        'name': name,
-        'brand': brand,
-        'category': category,
-        'price': price,
-        'createdDate': createdDate,
-        'coolDays': coolDays,
-        'reason': reason,
-        'imageUrl': imageUrl,
-        'status': status.value,
-      };
+    'id': id,
+    'name': name,
+    'brand': brand,
+    'category': category,
+    'price': price,
+    'createdDate': createdDate,
+    'coolDays': coolDays,
+    'reason': reason,
+    'imageUrl': imageUrl,
+    'status': status.value,
+  };
 }
 
 class DuwuSnapshot {
@@ -152,10 +150,10 @@ class DuwuSnapshot {
   }
 
   Map<String, dynamic> toJson() => {
-        'items': items.map((e) => e.toJson()).toList(),
-        'wishes': wishes.map((e) => e.toJson()).toList(),
-        'archivedWishes': archivedWishes.map((e) => e.toJson()).toList(),
-        'savedAmount': savedAmount,
-        'resistedCount': resistedCount,
-      };
+    'items': items.map((e) => e.toJson()).toList(),
+    'wishes': wishes.map((e) => e.toJson()).toList(),
+    'archivedWishes': archivedWishes.map((e) => e.toJson()).toList(),
+    'savedAmount': savedAmount,
+    'resistedCount': resistedCount,
+  };
 }
