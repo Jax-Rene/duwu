@@ -564,12 +564,16 @@ func (s *Service) downloadProductImages(ctx context.Context, urls []string, refe
 	if len(urls) == 0 || maxImages <= 0 {
 		return nil
 	}
-	client := &http.Client{Timeout: 6 * time.Second}
+	if maxImages > maxImageDownloadAttempts {
+		maxImages = maxImageDownloadAttempts
+	}
+	client := s.publicHTTPClient()
 	out := make([]downloadedImage, 0, maxImages)
 	seen := make(map[string]bool)
+	attempts := 0
 
 	for _, raw := range urls {
-		if len(out) >= maxImages {
+		if len(out) >= maxImages || attempts >= maxImageDownloadAttempts {
 			break
 		}
 		u := normalizeImageURL(raw, referer)
@@ -577,8 +581,9 @@ func (s *Service) downloadProductImages(ctx context.Context, urls []string, refe
 			continue
 		}
 		seen[u] = true
+		attempts++
 
-		dlCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+		dlCtx, cancel := context.WithTimeout(ctx, publicFetchTimeout)
 		req, err := http.NewRequestWithContext(dlCtx, http.MethodGet, u, nil)
 		if err != nil {
 			cancel()
@@ -586,20 +591,21 @@ func (s *Service) downloadProductImages(ctx context.Context, urls []string, refe
 		}
 		req.Header.Set("User-Agent", "Mozilla/5.0 (iPhone; CPU iPhone OS 17_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Mobile/15E148 Safari/604.1")
 		req.Header.Set("Accept", "image/avif,image/webp,image/jpeg,image/png,image/*;q=0.8,*/*;q=0.5")
-		if isHTTPURL(referer) {
-			req.Header.Set("Referer", referer)
+		if safeRef := sanitizeRefererForTarget(referer, req.URL); safeRef != "" {
+			req.Header.Set("Referer", safeRef)
 		}
 
 		resp, err := client.Do(req)
 		if err != nil {
+			logBlockedOutbound("image", u, err)
 			cancel()
 			continue
 		}
-		data, readErr := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		data, ok := readBoundedImageBody(resp)
 		resp.Body.Close()
 		cancel()
 
-		if readErr != nil || resp.StatusCode < 200 || resp.StatusCode >= 300 || len(data) < 256 {
+		if !ok {
 			continue
 		}
 		mime := http.DetectContentType(data)
@@ -763,7 +769,7 @@ func isBlockedPageBody(text string) bool {
 }
 
 func (s *Service) fetchPublicPageMeta(ctx context.Context, rawURL string) pageMeta {
-	fetchCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	fetchCtx, cancel := context.WithTimeout(ctx, publicFetchTimeout)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, rawURL, nil)
@@ -773,9 +779,9 @@ func (s *Service) fetchPublicPageMeta(ctx context.Context, rawURL string) pageMe
 	req.Header.Set("User-Agent", "Mozilla/5.0 (iPhone; CPU iPhone OS 17_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Mobile/15E148 Safari/604.1")
 	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9")
 
-	client := &http.Client{Timeout: 6 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := s.publicHTTPClient().Do(req)
 	if err != nil {
+		logBlockedOutbound("page", rawURL, err)
 		return pageMeta{}
 	}
 	defer resp.Body.Close()

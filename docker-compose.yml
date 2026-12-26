@@ -8,8 +8,9 @@ services:
     ports:
       - "8080:8080"
     environment:
-      # 生产环境请替换为随机强密码，例如: openssl rand -hex 24
-      DUWU_API_TOKEN: ${DUWU_API_TOKEN:-change-me-to-a-strong-token}
+      # Must be explicitly set via .env or environment (e.g. openssl rand -hex 24)
+      DUWU_API_TOKEN: "${DUWU_API_TOKEN:?请先设置非空的 DUWU_API_TOKEN 环境变量（可用 openssl rand -hex 24 生成）}"
+      DUWU_PUBLIC_UPLOADS: "${DUWU_PUBLIC_UPLOADS:-false}"
       TZ: Asia/Shanghai
     volumes:
       - ./data:/data

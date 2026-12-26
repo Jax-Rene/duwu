@@ -56,7 +56,8 @@ duwu/
 git clone https://github.com/Jax-Rene/duwu.git
 cd duwu
 
-# 1. 生成强随机 API Token
+# 1. 首次部署时生成强随机 API Token。已有 .env 请保留原配置
+umask 077
 export DUWU_API_TOKEN=$(openssl rand -hex 24)
 echo "DUWU_API_TOKEN=$DUWU_API_TOKEN" > .env
 
@@ -71,13 +72,21 @@ curl http://127.0.0.1:8080/healthz
 
 ---
 
+### 升级与数据保护
+
+1. 升级前导出 ZIP 备份并妥善保存。保留原来的 `.env` 和 `data/` 目录。服务端拒绝空密钥、含空白符的密钥和旧示例密钥。若仍使用示例值，请更换随机密钥，同步更新手机和浏览器。
+2. 先更新 Android 客户端，再在服务器项目目录运行 `git pull --ff-only && docker compose up -d --build`，检查 `/healthz`。应用内使用 HTTPS 连接，只有在明确允许的可信局域网内才使用 HTTP。
+3. 上传图片默认需要请求头 `Authorization: Bearer <DUWU_API_TOKEN>`。旧版客户端和公开图片直链可能无法显示私有图片。若确实需要公开全部上传图片，可显式设置 `DUWU_PUBLIC_UPLOADS=true` 后重启。这会让持有链接的任何人访问图片。
+4. 首次绑定前检查本地与服务端的条目数量和冲突提示。合并时若遇到同编号冲突，请先备份两端数据再处理。切换到不同服务器前请先同步待上传的本地修改。
+
 ## 二、本地开发与编译安卓 APK
 
 ### 1. 启动本地 Go 后端
 
 ```bash
 cd server
-DUWU_API_TOKEN=dev-token go run ./cmd/duwud
+export DUWU_API_TOKEN=$(openssl rand -hex 24)
+DUWU_ADDR=127.0.0.1:8080 go run ./cmd/duwud
 ```
 
 ### 2. 运行或打包 Flutter 安卓客户端

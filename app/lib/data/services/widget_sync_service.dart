@@ -1,16 +1,71 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data' show BytesBuilder;
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
 import '../../domain/models/item.dart';
 import '../../domain/models/wish.dart';
+import 'media_integrity.dart';
+import 'server_bind_policy.dart';
 
-/// Generates a stable filesystem-safe key for an item or wish thumbnail.
-String widgetImageKey(String prefix, String id) {
-  final safe = id.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
-  return '${prefix}_$safe';
+// Never reuse a previous server's thumbnail for a matching item ID. The
+// native widget needs only an opaque filename, not the source or credentials.
+String widgetImageKey(
+  String prefix,
+  String id,
+  String source,
+  ServerConfig server,
+) {
+  if (source.trim().isEmpty) return '';
+  final input = jsonEncode([
+    prefix,
+    id,
+    source,
+    server.baseUrl,
+    server.apiToken,
+  ]);
+  return sha256.convert(utf8.encode(input)).toString();
+}
+
+const _maxWidgetImageBytes = 16 * 1024 * 1024;
+
+Future<Uint8List?> loadWidgetRemoteImage(
+  http.Client client,
+  String source,
+  ServerConfig server,
+) async {
+  final safe = sanitizeUntrustedMediaUrl(source, allowAsset: false);
+  if (safe.isEmpty) return null;
+  final owned = safe.startsWith('/uploads/');
+  var url = safe;
+  if (owned) {
+    if (!server.isConfigured) return null;
+    final base = validateServerUrl(
+      server.baseUrl,
+      allowInsecureLanHttp: server.allowInsecureLanHttp,
+    );
+    if (!base.isAllowed) return null;
+    url = '${base.normalizedBaseUrl}$safe';
+  }
+  final request = http.Request('GET', Uri.parse(url))..followRedirects = false;
+  if (owned) {
+    request.headers['Authorization'] = 'Bearer ${server.apiToken.trim()}';
+  }
+  final response = await client.send(request);
+  if (response.statusCode != 200 ||
+      (response.contentLength ?? 0) > _maxWidgetImageBytes) {
+    await response.stream.listen(null).cancel();
+    return null;
+  }
+  final bytes = BytesBuilder(copy: false);
+  await for (final chunk in response.stream) {
+    if (bytes.length + chunk.length > _maxWidgetImageBytes) return null;
+    bytes.add(chunk);
+  }
+  return bytes.isEmpty ? null : bytes.takeBytes();
 }
 
 /// Builds a pure JSON payload for the Android native widgets.
@@ -22,22 +77,25 @@ Map<String, dynamic> buildWidgetPayload({
   required int resistedCount,
   required String poolMode,
   DateTime? reference,
+  ServerConfig mediaServer = const ServerConfig(),
+  Map<String, String>? imageSources,
 }) {
   final ref = reference ?? DateTime.now();
   final publicInUse = items
       .where((i) => !i.hidden && i.status != ItemStatus.retired)
       .toList();
 
-  final totalActiveValue =
-      publicInUse.fold<double>(0.0, (sum, i) => sum + i.totalInvested);
-  final fallbackDailyCost =
-      publicInUse.fold<double>(0.0, (sum, i) => sum + i.dailyCost(ref));
+  final totalActiveValue = publicInUse.fold<double>(
+    0.0,
+    (sum, i) => sum + i.totalInvested,
+  );
+  final fallbackDailyCost = publicInUse.fold<double>(
+    0.0,
+    (sum, i) => sum + i.dailyCost(ref),
+  );
 
   final inUseCalc = publicInUse
-      .map((i) => {
-            'netCost': i.netCost,
-            'purchaseDate': i.purchaseDate,
-          })
+      .map((i) => {'netCost': i.netCost, 'purchaseDate': i.purchaseDate})
       .toList();
 
   final sorted = List<AssetItem>.from(publicInUse);
@@ -48,32 +106,34 @@ Map<String, dynamic> buildWidgetPayload({
   }
 
   final topItems = sorted.take(12).map((i) {
-    final hasImage = i.imageUrl.trim().isNotEmpty;
+    final source = i.imageUrl.trim();
+    final key = widgetImageKey('it', i.id, source, mediaServer);
+    if (key.isNotEmpty) imageSources?[key] = source;
     return {
       'id': i.id,
       'name': i.name,
       'netCost': i.netCost,
       'purchaseDate': i.purchaseDate,
-      'imageKey': hasImage ? widgetImageKey('it', i.id) : '',
-      'imageUrl': i.imageUrl.trim(),
+      'imageKey': key,
     };
   }).toList();
 
-  final waitingWishes = wishes
-      .where((w) => w.status == WishStatus.waiting)
-      .toList()
-    ..sort((a, b) => a.remainingCoolDays(ref).compareTo(b.remainingCoolDays(ref)));
+  final waitingWishes =
+      wishes.where((w) => w.status == WishStatus.waiting).toList()..sort(
+        (a, b) => a.remainingCoolDays(ref).compareTo(b.remainingCoolDays(ref)),
+      );
 
   final topWishes = waitingWishes.take(8).map((w) {
-    final hasImage = w.imageUrl.trim().isNotEmpty;
+    final source = w.imageUrl.trim();
+    final key = widgetImageKey('wi', w.id, source, mediaServer);
+    if (key.isNotEmpty) imageSources?[key] = source;
     return {
       'id': w.id,
       'name': w.name,
       'price': w.price,
       'createdDate': w.createdDate,
       'coolDays': w.coolDays,
-      'imageKey': hasImage ? widgetImageKey('wi', w.id) : '',
-      'imageUrl': w.imageUrl.trim(),
+      'imageKey': key,
     };
   }).toList();
 
@@ -100,9 +160,8 @@ class WidgetSyncService {
   /// Returns `true` if any thumbnail file was added or updated.
   Future<bool> syncThumbnails({
     required String thumbsDir,
-    required Map<String, dynamic> payload,
-    required String serverBaseUrl,
-    required String apiToken,
+    required Map<String, String> desired,
+    required ServerConfig mediaServer,
   }) async {
     if (!Platform.isAndroid || thumbsDir.isEmpty || _caching) return false;
     _caching = true;
@@ -110,53 +169,29 @@ class WidgetSyncService {
       final dir = Directory(thumbsDir);
       if (!dir.existsSync()) dir.createSync(recursive: true);
 
-      final manifestFile = File('${dir.path}/.manifest.json');
-      Map<String, String> manifest = {};
-      if (manifestFile.existsSync()) {
-        try {
-          final decoded = jsonDecode(manifestFile.readAsStringSync());
-          if (decoded is Map) {
-            manifest = decoded.map((k, v) => MapEntry(k.toString(), v.toString()));
-          }
-        } catch (_) {}
-      }
-
-      final desired = <String, String>{};
-      for (final section in ['items', 'wishes']) {
-        final list = payload[section];
-        if (list is! List) continue;
-        for (final raw in list) {
-          if (raw is! Map) continue;
-          final key = (raw['imageKey'] as String? ?? '').trim();
-          final url = (raw['imageUrl'] as String? ?? '').trim();
-          if (key.isNotEmpty && url.isNotEmpty) {
-            desired[key] = url;
-          }
-        }
-      }
-
+      // Remove the old manifest, which contained raw URLs.
+      final manifest = File('${dir.path}/.manifest.json');
+      if (manifest.existsSync()) await manifest.delete();
       var changed = false;
-      final nextManifest = <String, String>{};
-
       for (final entry in desired.entries) {
         final key = entry.key;
         final source = entry.value;
+        if (!RegExp(r'^[a-f0-9]{64}$').hasMatch(key)) continue;
         final target = File('${dir.path}/$key.img');
-
-        if (manifest[key] == source && target.existsSync() && target.lengthSync() > 0) {
-          nextManifest[key] = source;
-          continue;
-        }
-
+        if (target.existsSync() && target.lengthSync() > 0) continue;
         final bytes = await _loadBytes(
           source: source,
-          serverBaseUrl: serverBaseUrl,
-          apiToken: apiToken,
+          mediaServer: mediaServer,
         );
         if (bytes != null && bytes.isNotEmpty) {
-          await target.writeAsBytes(bytes, flush: true);
-          nextManifest[key] = source;
-          changed = true;
+          final tmp = File('${target.path}.tmp');
+          try {
+            await tmp.writeAsBytes(bytes, flush: true);
+            await tmp.rename(target.path);
+            changed = true;
+          } finally {
+            if (tmp.existsSync()) await tmp.delete();
+          }
         }
       }
 
@@ -176,7 +211,6 @@ class WidgetSyncService {
         }
       }
 
-      manifestFile.writeAsStringSync(jsonEncode(nextManifest));
       return changed;
     } catch (_) {
       return false;
@@ -187,39 +221,30 @@ class WidgetSyncService {
 
   Future<Uint8List?> _loadBytes({
     required String source,
-    required String serverBaseUrl,
-    required String apiToken,
+    required ServerConfig mediaServer,
   }) async {
     try {
       if (source.startsWith('asset:')) {
-        final data = await rootBundle.load(source.substring(6));
+        final assetPath = source.substring(6);
+        if (!isSafeAssetPath(assetPath)) return null;
+        final data = await rootBundle.load(assetPath);
         return data.buffer.asUint8List();
       }
-      if (source.startsWith('file:')) {
-        final f = File(source.substring(5));
+      final localPath = localFilePathFromMediaUrl(source);
+      if (localPath != null) {
+        final f = File(localPath);
         if (f.existsSync()) return await f.readAsBytes();
         return null;
       }
-      String? url;
-      Map<String, String>? headers;
-      if (source.startsWith('http://') || source.startsWith('https://')) {
-        url = source;
-      } else if (source.startsWith('/uploads/') && serverBaseUrl.trim().isNotEmpty) {
-        final base = serverBaseUrl.trim().endsWith('/')
-            ? serverBaseUrl.trim().substring(0, serverBaseUrl.trim().length - 1)
-            : serverBaseUrl.trim();
-        url = '$base$source';
-        final token = apiToken.trim();
-        if (token.isNotEmpty) {
-          headers = {'Authorization': 'Bearer $token'};
-        }
-      }
-      if (url == null) return null;
-      final res = await http
-          .get(Uri.parse(url), headers: headers)
-          .timeout(const Duration(seconds: 8));
-      if (res.statusCode == 200 && res.bodyBytes.isNotEmpty) {
-        return res.bodyBytes;
+      final client = http.Client();
+      try {
+        return await loadWidgetRemoteImage(
+          client,
+          source,
+          mediaServer,
+        ).timeout(const Duration(seconds: 8));
+      } finally {
+        client.close();
       }
     } catch (_) {}
     return null;

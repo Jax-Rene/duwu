@@ -1,11 +1,60 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+
+import 'media_integrity.dart';
+
+const String kDefaultShareImageErrorMessage = '无法读取分享的图片，请先保存到相册后再从应用内选图';
+
+/// Guards user-facing share errors so raw exceptions, URIs, or file paths never leak.
+String sanitizeShareErrorMessage(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty || trimmed.contains('\n') || trimmed.length > 160) {
+    return kDefaultShareImageErrorMessage;
+  }
+  final lower = trimmed.toLowerCase();
+  const forbiddenTokens = <String>[
+    'exception',
+    'error:',
+    'stacktrace',
+    'java.',
+    'kotlin.',
+    'android.',
+    'content://',
+    'file://',
+    '/data/',
+    '/storage/',
+  ];
+  for (final token in forbiddenTokens) {
+    if (lower.contains(token)) {
+      return kDefaultShareImageErrorMessage;
+    }
+  }
+  return trimmed;
+}
+
+/// Prevents duplicate initial-share delivery and stops stale initial shares
+/// from overwriting a newer live deep link or share event.
+class IncomingShareGate {
+  bool _initialConsumed = false;
+  bool _receivedLiveShare = false;
+
+  void markLiveShare() {
+    _receivedLiveShare = true;
+  }
+
+  bool tryConsumeInitialShare() {
+    if (_initialConsumed || _receivedLiveShare) return false;
+    _initialConsumed = true;
+    return true;
+  }
+}
 
 class IncomingSharePayload {
   const IncomingSharePayload({
-    required this.type, // 'text' | 'image' | 'quick_add'
+    required this.type, // 'text' | 'image' | 'image_error' | 'quick_add' | ...
     this.text = '',
     this.path = '',
   });
@@ -45,12 +94,12 @@ class WebPageSnapshot {
       imageUrls.isNotEmpty;
 
   Map<String, dynamic> toJson() => {
-        if (finalUrl.isNotEmpty) 'finalUrl': finalUrl,
-        if (title.isNotEmpty) 'title': title,
-        if (pageText.isNotEmpty) 'pageText': pageText,
-        if (imageUrls.isNotEmpty) 'imageUrls': imageUrls,
-        if (blocked) 'blocked': true,
-      };
+    if (finalUrl.isNotEmpty) 'finalUrl': finalUrl,
+    if (title.isNotEmpty) 'title': title,
+    if (pageText.isNotEmpty) 'pageText': pageText,
+    if (imageUrls.isNotEmpty) 'imageUrls': imageUrls,
+    if (blocked) 'blocked': true,
+  };
 
   factory WebPageSnapshot.fromMap(Map<dynamic, dynamic> map) {
     final rawImgs = map['imageUrls'] as List<dynamic>? ?? const [];
@@ -105,18 +154,19 @@ class ScheduledReminder {
   final int triggerAtMs;
 
   Map<String, dynamic> toMap() => {
-        'id': id,
-        'title': title,
-        'body': body,
-        'triggerAtMs': triggerAtMs,
-      };
+    'id': id,
+    'title': title,
+    'body': body,
+    'triggerAtMs': triggerAtMs,
+  };
 }
 
 class NativeBridgeService {
   NativeBridgeService._();
 
   static final NativeBridgeService instance = NativeBridgeService._();
-  static const _channel = MethodChannel('com.duwu.app/native');
+  static const channelName = 'com.duwu.app/native';
+  static const _channel = MethodChannel(channelName);
 
   final _shareController = StreamController<IncomingSharePayload>.broadcast();
   bool _initialized = false;
@@ -151,8 +201,9 @@ class NativeBridgeService {
   Future<bool> requestNotificationPermission() async {
     if (!Platform.isAndroid) return true;
     try {
-      final granted =
-          await _channel.invokeMethod<bool>('requestNotificationPermission');
+      final granted = await _channel.invokeMethod<bool>(
+        'requestNotificationPermission',
+      );
       return granted ?? true;
     } catch (_) {
       return false;
@@ -269,5 +320,50 @@ class NativeBridgeService {
       'mimeType': mimeType,
     });
     return loc ?? '下载/$fileName';
+  }
+
+  /// Writes [text] to the Android system clipboard via the native bridge.
+  ///
+  /// When [sensitive] is true, Android sets `ClipDescription.EXTRA_IS_SENSITIVE`
+  /// before writing so system clipboard overlays hide the plaintext preview.
+  /// Never reads the clipboard or falls back to an unprotected channel.
+  Future<void> setClipboardText(String text, {bool sensitive = true}) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+      throw UnsupportedError('仅支持 Android 端受保护剪贴板写入');
+    }
+    final written = await _channel.invokeMethod<bool>('setClipboardText', {
+      'text': text,
+      'sensitive': sensitive,
+    });
+    if (written != true) throw StateError('剪贴板写入未确认');
+  }
+
+  /// Normalizes an app-private image to a temporary JPEG on Android.
+  Future<String?> normalizeImageForUpload(
+    String path, {
+    int maxEdge = kUploadImageMaxEdge,
+    int maxBytes = kMaxServerUploadImageBytes,
+  }) async {
+    if (!Platform.isAndroid || path.trim().isEmpty) return null;
+    try {
+      final out = await _channel
+          .invokeMethod<String>('normalizeImageForUpload', {
+            'path': path.trim(),
+            'maxEdge': maxEdge,
+            'maxBytes': maxBytes,
+          })
+          .timeout(const Duration(seconds: 30));
+      final normalized = out?.trim() ?? '';
+      return normalized.isEmpty ? null : normalized;
+    } on MissingPluginException {
+      return null;
+    } on TimeoutException {
+      throw const UploadImageException('图片格式转换超时，请缩小图片后重试');
+    } on PlatformException catch (e) {
+      final msg = e.message?.trim() ?? '';
+      throw UploadImageException(
+        msg.isNotEmpty ? msg : '图片格式转换失败，请另存为 JPEG、PNG 或 WebP 后重试',
+      );
+    }
   }
 }

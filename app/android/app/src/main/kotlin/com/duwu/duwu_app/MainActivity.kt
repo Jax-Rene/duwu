@@ -2,13 +2,23 @@ package com.duwu.duwu_app
 
 import android.Manifest
 import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.content.ContentResolver
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.PersistableBundle
 import android.provider.MediaStore
 import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
@@ -16,26 +26,58 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.roundToInt
 
 class MainActivity : FlutterActivity() {
     private var pendingApkPath: String? = null
     private var initialSharePayload: Map<String, String>? = null
+    private var isFlutterShareReady: Boolean = false
     private var nativeChannel: MethodChannel? = null
     private var pendingNotificationResult: MethodChannel.Result? = null
+    private val imageExecutor = Executors.newSingleThreadExecutor()
+    private val activeShareSeq = AtomicLong(0L)
+    @Volatile
+    private var isActivityDestroyed = false
 
     companion object {
         private const val REQ_POST_NOTIFICATIONS = 2001
+        private const val EXTRA_IS_SENSITIVE_COMPAT = "android.content.extra.IS_SENSITIVE"
+        private const val MAX_SHARED_IMAGE_BYTES = 10L * 1024L * 1024L
+        private const val MAX_NORMALIZE_INPUT_BYTES = 50L * 1024L * 1024L
+        private const val DEFAULT_NORMALIZE_MAX_EDGE = 2560
+        private const val MAX_DECODE_PIXELS = 250_000_000L
+        private const val SHARE_CACHE_DIR = "incoming_shares"
+        private const val NORMALIZED_UPLOADS_DIR = "normalized_uploads"
+        private val NORMALIZE_QUALITIES = intArrayOf(88, 78, 68, 55)
+        private val SUPPORTED_IMAGE_MIME_EXTENSIONS = mapOf(
+            "image/jpeg" to ".jpg",
+            "image/jpg" to ".jpg",
+            "image/png" to ".png",
+            "image/webp" to ".webp",
+            "image/heic" to ".heic",
+            "image/heif" to ".heif",
+        )
+    }
+
+    private sealed class ShareImageOutcome {
+        data class Success(val path: String) : ShareImageOutcome()
+        data class Error(val message: String) : ShareImageOutcome()
+        object Cancelled : ShareImageOutcome()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        handleIncomingIntent(intent, deliverImmediately = false)
+        isActivityDestroyed = false
+        handleIncomingIntent(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleIncomingIntent(intent, deliverImmediately = true)
+        handleIncomingIntent(intent)
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -106,10 +148,12 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
+        isFlutterShareReady = false
         nativeChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.duwu.app/native").also { ch ->
             ch.setMethodCallHandler { call, result ->
                 when (call.method) {
                     "getInitialShare" -> {
+                        isFlutterShareReady = true
                         val payload = initialSharePayload
                         initialSharePayload = null
                         result.success(payload)
@@ -201,10 +245,62 @@ class MainActivity : FlutterActivity() {
                             result.error("SAVE_FAILED", e.message ?: "Save failed", null)
                         }
                     }
+                    "normalizeImageForUpload" -> {
+                        val path = call.argument<String>("path")?.trim() ?: ""
+                        val maxEdge = (call.argument<Number>("maxEdge")?.toInt() ?: DEFAULT_NORMALIZE_MAX_EDGE).coerceIn(64, 4096)
+                        val maxBytes = (call.argument<Number>("maxBytes")?.toInt() ?: MAX_SHARED_IMAGE_BYTES.toInt())
+                            .coerceIn(1, MAX_SHARED_IMAGE_BYTES.toInt())
+                        if (path.isEmpty() || imageExecutor.isShutdown) {
+                            result.error("INVALID_PATH", "图片路径为空或转换服务不可用", null)
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            imageExecutor.execute {
+                                if (isActivityDestroyed) return@execute
+                                val reply = runCatching { normalizeImageToTempJpeg(path, maxEdge, maxBytes).absolutePath }
+                                runOnUiThread {
+                                    if (isActivityDestroyed || isFinishing || isDestroyed) {
+                                        deleteManagedTempFile(reply.getOrNull())
+                                        return@runOnUiThread
+                                    }
+                                    reply.onSuccess { result.success(it) }.onFailure { err ->
+                                        val code = if (err is IllegalArgumentException) "NORMALIZE_REJECTED" else "NORMALIZE_FAILED"
+                                        val msg = (err as? IllegalArgumentException)?.message
+                                            ?: "无法解析该图片格式，请另存为 JPEG、PNG 或 WebP 后重试"
+                                        result.error(code, msg, null)
+                                    }
+                                }
+                            }
+                        } catch (_: Exception) {
+                            result.error("NORMALIZE_FAILED", "图片转换服务不可用，请重试", null)
+                        }
+                    }
+                    "setClipboardText" -> {
+                        val text = call.argument<String>("text")
+                        val sensitive = call.argument<Boolean>("sensitive") ?: true
+                        if (text == null) {
+                            result.error("INVALID_TEXT", "Clipboard text is missing", null)
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            setClipboardText(text, sensitive)
+                            result.success(true)
+                        } catch (_: Exception) {
+                            // Never log or echo clipboard contents or raw platform exception details.
+                            result.error("CLIPBOARD_WRITE_FAILED", "Clipboard write failed", null)
+                        }
+                    }
                     else -> result.notImplemented()
                 }
             }
         }
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        nativeChannel?.setMethodCallHandler(null)
+        nativeChannel = null
+        isFlutterShareReady = false
+        super.cleanUpFlutterEngine(flutterEngine)
     }
 
     override fun onRequestPermissionsResult(
@@ -220,17 +316,29 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun handleIncomingIntent(intent: Intent?, deliverImmediately: Boolean) {
-        if (intent == null) return
-        val payload = extractSharePayload(intent) ?: return
-        if (deliverImmediately && nativeChannel != null) {
-            nativeChannel?.invokeMethod("onShareReceived", payload)
-        } else {
-            initialSharePayload = payload
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null || isActivityDestroyed) return
+        if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return
+
+        val syncPayload = extractSyncSharePayload(intent)
+        if (syncPayload != null) {
+            clearPendingInitialShare()
+            val seq = activeShareSeq.incrementAndGet()
+            deliverSharePayload(syncPayload, seq)
+            return
+        }
+
+        val action = intent.action ?: return
+        val mime = intent.type ?: ""
+        if (action == Intent.ACTION_SEND && mime.startsWith("image/", ignoreCase = true)) {
+            val uri = extractSharedImageUri(intent)
+            clearPendingInitialShare()
+            val seq = activeShareSeq.incrementAndGet()
+            handleIncomingImageShare(uri, mime, seq)
         }
     }
 
-    private fun extractSharePayload(intent: Intent): Map<String, String>? {
+    private fun extractSyncSharePayload(intent: Intent): Map<String, String>? {
         val action = intent.action ?: return null
         if (action == Intent.ACTION_VIEW && intent.data?.scheme == "duwu") {
             val host = intent.data?.host ?: ""
@@ -248,53 +356,415 @@ class MainActivity : FlutterActivity() {
         }
         if (action == Intent.ACTION_SEND) {
             val mime = intent.type ?: ""
-            if (mime.startsWith("text/")) {
+            if (mime.startsWith("text/", ignoreCase = true)) {
                 val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim() ?: ""
                 if (text.isNotEmpty()) {
                     return mapOf("type" to "text", "text" to text)
-                }
-            } else if (mime.startsWith("image/")) {
-                val uri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-                } else {
-                    @Suppress("DEPRECATION")
-                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
-                }
-                if (uri != null) {
-                    val path = copyUriToShareCache(uri)
-                    if (path != null) {
-                        return mapOf("type" to "image", "path" to path)
-                    }
                 }
             }
         }
         return null
     }
 
-    private fun copyUriToShareCache(uri: Uri): String? {
-        return try {
-            val dir = File(cacheDir, "incoming_shares").apply { mkdirs() }
-            dir.listFiles()?.forEach { f ->
-                if (System.currentTimeMillis() - f.lastModified() > 24 * 3600_000L) {
-                    f.delete()
+    private fun extractSharedImageUri(intent: Intent): Uri? {
+        val streamUri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(Intent.EXTRA_STREAM)
+        }
+        if (streamUri != null) return streamUri
+        val clip = intent.clipData ?: return null
+        return if (clip.itemCount > 0) clip.getItemAt(0)?.uri else null
+    }
+
+    // Processes incoming image shares serially off the UI thread to avoid blocking on slow URIs.
+    private fun handleIncomingImageShare(uri: Uri?, intentMime: String?, requestSeq: Long) {
+        if (uri == null) {
+            deliverSharePayload(
+                shareImageErrorPayload("未能读取分享的图片，请重新从相册分享或在应用内选图"),
+                requestSeq,
+            )
+            return
+        }
+        // Reject non-content URIs (e.g. file://) to avoid local file access bypasses.
+        if (!ContentResolver.SCHEME_CONTENT.equals(uri.scheme, ignoreCase = true)) {
+            deliverSharePayload(
+                shareImageErrorPayload("暂不支持此类图片路径，请从系统相册或文件管理器重新分享"),
+                requestSeq,
+            )
+            return
+        }
+        val normalizedIntentMime = normalizeMimeType(intentMime)
+        if (normalizedIntentMime != null &&
+            normalizedIntentMime != "image/*" &&
+            !isShareMimeSupported(normalizedIntentMime)
+        ) {
+            deliverSharePayload(
+                shareImageErrorPayload(unsupportedImageMimeMessage(normalizedIntentMime)),
+                requestSeq,
+            )
+            return
+        }
+        if (imageExecutor.isShutdown) return
+        try {
+            imageExecutor.execute {
+                val isCancelled: () -> Boolean = {
+                    isActivityDestroyed ||
+                        activeShareSeq.get() != requestSeq ||
+                        Thread.currentThread().isInterrupted
+                }
+                if (isCancelled()) return@execute
+                val outcome = prepareSharedImageFromUri(uri, isCancelled)
+                if (outcome is ShareImageOutcome.Cancelled) return@execute
+                val createdPath = (outcome as? ShareImageOutcome.Success)?.path
+                val payload = when (outcome) {
+                    is ShareImageOutcome.Success -> mapOf("type" to "image", "path" to outcome.path)
+                    is ShareImageOutcome.Error -> shareImageErrorPayload(outcome.message)
+                    ShareImageOutcome.Cancelled -> return@execute
+                }
+                if (isCancelled()) {
+                    deleteManagedTempFile(createdPath)
+                    return@execute
+                }
+                runOnUiThread {
+                    if (isActivityDestroyed ||
+                        isFinishing ||
+                        isDestroyed ||
+                        activeShareSeq.get() != requestSeq
+                    ) {
+                        deleteManagedTempFile(createdPath)
+                        return@runOnUiThread
+                    }
+                    deliverSharePayload(payload, requestSeq)
                 }
             }
-            val mime = contentResolver.getType(uri) ?: "image/jpeg"
-            val ext = when {
-                mime.contains("png") -> ".png"
-                mime.contains("webp") -> ".webp"
-                else -> ".jpg"
+        } catch (_: Exception) {
+            if (!isActivityDestroyed && activeShareSeq.get() == requestSeq) {
+                deliverSharePayload(
+                    shareImageErrorPayload("图片处理服务暂不可用，请稍后重试或在应用内选图"),
+                    requestSeq,
+                )
             }
-            val outFile = File(dir, "shared_${System.currentTimeMillis()}$ext")
-            contentResolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(outFile).use { output ->
-                    input.copyTo(output)
+        }
+    }
+
+    // Caches payloads arriving before getInitialShare and pushes directly afterwards.
+    private fun deliverSharePayload(payload: Map<String, String>, requestSeq: Long) {
+        if (isActivityDestroyed ||
+            isFinishing ||
+            isDestroyed ||
+            activeShareSeq.get() != requestSeq
+        ) {
+            deleteManagedTempFile(payload["path"])
+            return
+        }
+        val channel = nativeChannel
+        if (isFlutterShareReady && channel != null) {
+            try {
+                channel.invokeMethod("onShareReceived", payload)
+            } catch (_: Exception) {
+                deleteManagedTempFile(payload["path"])
+            }
+        } else {
+            val previousPath = initialSharePayload?.get("path")
+            initialSharePayload = payload
+            if (previousPath != null && previousPath != payload["path"]) {
+                deleteManagedTempFile(previousPath)
+            }
+        }
+    }
+
+    private fun clearPendingInitialShare() {
+        val previousPath = initialSharePayload?.get("path")
+        initialSharePayload = null
+        deleteManagedTempFile(previousPath)
+    }
+
+    private fun deleteManagedTempFile(path: String?) {
+        val trimmed = path?.trim().orEmpty()
+        if (trimmed.isEmpty()) return
+        runCatching {
+            val target = File(trimmed).canonicalFile
+            if (!target.isFile) return
+            val managedRoots = listOf(
+                File(cacheDir, SHARE_CACHE_DIR),
+                File(cacheDir, NORMALIZED_UPLOADS_DIR),
+            )
+            val isManaged = managedRoots.any { root ->
+                val rootPath = root.canonicalPath
+                target.path.startsWith(if (rootPath.endsWith(File.separator)) rootPath else "$rootPath${File.separator}")
+            }
+            if (isManaged) {
+                target.delete()
+            }
+        }
+    }
+
+    private fun shareImageErrorPayload(message: String): Map<String, String> =
+        mapOf("type" to "image_error", "text" to message)
+
+    private fun unsupportedImageMimeMessage(mime: String?): String =
+        if (mime == "image/heic" || mime == "image/heif") {
+            "当前系统版本暂不支持直接导入 HEIC/HEIF 图片，请先在相册另存为 JPEG 或 PNG 后重试"
+        } else {
+            "暂不支持该图片格式，请另存为 JPEG、PNG 或 WebP 后重新分享"
+        }
+
+    // Maps normalization rejections to fixed actionable Chinese copy without leaking raw errors.
+    private fun mapNormalizeRejectionMessage(raw: String?): String = when (raw) {
+        "转换后的图片仍超过 10MB 限制，请裁剪后重试" ->
+            "图片压缩后仍超过 10MB 上限，请先裁剪或降低分辨率后再分享"
+        "图片文件过大，请先压缩或裁剪后再上传" ->
+            "图片超过 50MB 上限，请先裁剪或压缩后再分享"
+        "图片格式不受支持或尺寸异常，无法解析" ->
+            "图片格式不受支持或尺寸异常，请另存为 JPEG、PNG 或 WebP 后重试"
+        "图片文件为空，请重新选择图片" ->
+            "图片文件为空或无法读取，请重新选择图片后再分享"
+        "当前系统版本不支持图片格式转换，请先转为 JPEG、PNG 或 WebP 后重试" ->
+            "当前系统版本暂不支持自动压缩超过 10MB 的图片，请先裁剪或压缩到 10MB 以内后再分享"
+        else ->
+            "无法处理该图片，请先裁剪或另存为小于 10MB 的 JPEG/PNG 后重试"
+    }
+
+    private fun normalizeMimeType(raw: String?): String? =
+        raw?.substringBefore(';')?.trim()?.lowercase(Locale.US)?.ifEmpty { null }
+
+    private fun isShareMimeSupported(mime: String?): Boolean =
+        mime != null && mime in SUPPORTED_IMAGE_MIME_EXTENSIONS &&
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P || (mime != "image/heic" && mime != "image/heif"))
+
+    private fun isAllowedNormalizationSource(file: File): Boolean {
+        val src = runCatching { file.canonicalFile }.getOrNull() ?: return false
+        if (!src.isFile || !src.canRead()) return false
+        val roots = listOfNotNull(
+            cacheDir, filesDir, filesDir.parentFile?.let { File(it, "app_flutter") },
+            externalCacheDir, getExternalFilesDir(null),
+        )
+        return roots.any { r ->
+            val rp = runCatching { r.canonicalPath }.getOrNull() ?: return@any false
+            src.path.startsWith(if (rp.endsWith(File.separator)) rp else "$rp${File.separator}")
+        }
+    }
+
+    // Decodes an app-private image into a temporary JPEG off the main thread.
+    private fun normalizeImageToTempJpeg(sourcePath: String, maxEdge: Int, maxBytes: Int): File {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            throw IllegalArgumentException("当前系统版本不支持图片格式转换，请先转为 JPEG、PNG 或 WebP 后重试")
+        }
+        val sourceFile = File(sourcePath)
+        require(isAllowedNormalizationSource(sourceFile)) { "仅允许转换应用私有目录内的图片" }
+        val len = sourceFile.length()
+        require(len > 0L) { "图片文件为空，请重新选择图片" }
+        require(len <= MAX_NORMALIZE_INPUT_BYTES) { "图片文件过大，请先压缩或裁剪后再上传" }
+        val outDir = File(cacheDir, NORMALIZED_UPLOADS_DIR).apply { mkdirs() }
+        val cutoff = System.currentTimeMillis() - 2L * 3600_000L
+        outDir.listFiles()?.forEach { if (it.lastModified() < cutoff) it.delete() }
+
+        var decoded: Bitmap? = null
+        var flattened: Bitmap? = null
+        var outFile: File? = null
+        var committed = false
+        try {
+            val raw = ImageDecoder.decodeBitmap(ImageDecoder.createSource(sourceFile)) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                decoder.isMutableRequired = false
+                val w = info.size.width
+                val h = info.size.height
+                val mimeOk = info.mimeType.isEmpty() || info.mimeType.startsWith("image/", ignoreCase = true)
+                require(mimeOk && w > 0 && h > 0 && w.toLong() * h.toLong() <= MAX_DECODE_PIXELS) {
+                    "图片格式不受支持或尺寸异常，无法解析"
                 }
-            } ?: return null
-            outFile.absolutePath
+                val longest = maxOf(w, h)
+                if (longest > maxEdge) {
+                    val scale = maxEdge.toDouble() / longest.toDouble()
+                    decoder.setTargetSize(maxOf(1, (w * scale).roundToInt()), maxOf(1, (h * scale).roundToInt()))
+                }
+            }
+            decoded = raw
+            val bitmap = if (raw.hasAlpha()) {
+                Bitmap.createBitmap(raw.width, raw.height, Bitmap.Config.ARGB_8888).also { flat ->
+                    flattened = flat
+                    Canvas(flat).apply { drawColor(Color.WHITE); drawBitmap(raw, 0f, 0f, null) }
+                }
+            } else raw
+            val target = File.createTempFile("upload_", ".jpg", outDir).also { outFile = it }
+            for (q in NORMALIZE_QUALITIES) {
+                if (FileOutputStream(target).use { bitmap.compress(Bitmap.CompressFormat.JPEG, q, it) } &&
+                    target.length() in 1L..maxBytes.toLong()
+                ) {
+                    committed = true
+                    return target
+                }
+            }
+            throw IllegalArgumentException("转换后的图片仍超过 10MB 限制，请裁剪后重试")
+        } finally {
+            if (flattened != null && flattened !== decoded) flattened?.recycle()
+            decoded?.recycle()
+            if (!committed) outFile?.delete()
+        }
+    }
+
+    // Copies a shared content:// image off the UI thread, shrinking 10~50 MiB originals via normalizeImageToTempJpeg.
+    private fun prepareSharedImageFromUri(
+        uri: Uri,
+        isCancelled: () -> Boolean,
+    ): ShareImageOutcome {
+        if (isCancelled()) return ShareImageOutcome.Cancelled
+
+        val resolverMime = try {
+            normalizeMimeType(contentResolver.getType(uri))
+        } catch (_: SecurityException) {
+            return ShareImageOutcome.Error("无法读取分享的图片，请检查来源应用权限，或先保存到相册后再从应用内选图")
         } catch (_: Exception) {
             null
         }
+        // Allow generic resolver MIME types to proceed to bounded header sniffing;
+        // final acceptance still enforces supported image headers, dimensions, and byte limits.
+        if (resolverMime != null &&
+            resolverMime != "image/*" &&
+            resolverMime != "application/octet-stream" &&
+            !isShareMimeSupported(resolverMime)
+        ) {
+            return ShareImageOutcome.Error(unsupportedImageMimeMessage(resolverMime))
+        }
+
+        var stagingFile: File? = null
+        var normalizedFile: File? = null
+        var finalFile: File? = null
+        var committed = false
+        try {
+            val dir = File(cacheDir, SHARE_CACHE_DIR).apply { mkdirs() }
+            val now = System.currentTimeMillis()
+            dir.listFiles()?.forEach { f ->
+                if (now - f.lastModified() > 24 * 3600_000L) {
+                    f.delete()
+                }
+            }
+
+            if (isCancelled()) return ShareImageOutcome.Cancelled
+
+            val staging = File.createTempFile("shared_", ".tmp", dir)
+            stagingFile = staging
+            val input = try {
+                contentResolver.openInputStream(uri)
+            } catch (_: SecurityException) {
+                return ShareImageOutcome.Error("无法读取分享的图片，请检查来源应用权限，或先保存到相册后再从应用内选图")
+            } catch (_: Exception) {
+                return ShareImageOutcome.Error("无法读取分享的图片，请先保存到相册后再从应用内选图")
+            } ?: return ShareImageOutcome.Error("无法读取分享的图片，请先保存到相册后再从应用内选图")
+
+            var totalBytes = 0L
+            input.use { stream ->
+                FileOutputStream(staging).use { output ->
+                    val buffer = ByteArray(16 * 1024)
+                    while (true) {
+                        if (isCancelled()) return ShareImageOutcome.Cancelled
+                        val read = stream.read(buffer)
+                        if (read == -1) break
+                        totalBytes += read
+                        if (totalBytes > MAX_NORMALIZE_INPUT_BYTES) {
+                            return ShareImageOutcome.Error("图片超过 50MB 上限，请先裁剪或压缩后再分享")
+                        }
+                        output.write(buffer, 0, read)
+                    }
+                }
+            }
+            if (isCancelled()) return ShareImageOutcome.Cancelled
+            if (totalBytes <= 0L) {
+                return ShareImageOutcome.Error("图片文件为空或无法读取，请重新选择图片后再分享")
+            }
+
+            // Validate image format and dimensions from headers without decoding full bitmap.
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(staging.absolutePath, bounds)
+            val detectedMime = normalizeMimeType(bounds.outMimeType)
+            val width = bounds.outWidth
+            val height = bounds.outHeight
+            if (width <= 0 || height <= 0) {
+                return ShareImageOutcome.Error("图片已损坏或格式不受支持，请另存为 JPEG、PNG 或 WebP 后重试")
+            }
+            val ext = if (isShareMimeSupported(detectedMime)) {
+                SUPPORTED_IMAGE_MIME_EXTENSIONS[detectedMime]
+            } else {
+                null
+            }
+            if (ext == null) {
+                return ShareImageOutcome.Error(unsupportedImageMimeMessage(detectedMime))
+            }
+            if (width.toLong() * height.toLong() > MAX_DECODE_PIXELS) {
+                return ShareImageOutcome.Error("图片分辨率过高，请先裁剪或缩小尺寸后再分享")
+            }
+            if (isCancelled()) return ShareImageOutcome.Cancelled
+
+            if (totalBytes <= MAX_SHARED_IMAGE_BYTES) {
+                val outFile = File(dir, "${staging.nameWithoutExtension}$ext")
+                if (!staging.renameTo(outFile)) {
+                    return ShareImageOutcome.Error("无法缓存分享的图片，请释放存储空间后重试")
+                }
+                finalFile = outFile
+                stagingFile = null
+                if (isCancelled()) return ShareImageOutcome.Cancelled
+                committed = true
+                return ShareImageOutcome.Success(outFile.absolutePath)
+            }
+
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+                return ShareImageOutcome.Error("当前系统版本暂不支持自动压缩超过 10MB 的图片，请先裁剪或压缩到 10MB 以内后再分享")
+            }
+            val normalized = try {
+                normalizeImageToTempJpeg(
+                    staging.absolutePath,
+                    DEFAULT_NORMALIZE_MAX_EDGE,
+                    MAX_SHARED_IMAGE_BYTES.toInt(),
+                )
+            } catch (e: IllegalArgumentException) {
+                return ShareImageOutcome.Error(mapNormalizeRejectionMessage(e.message))
+            } catch (_: OutOfMemoryError) {
+                return ShareImageOutcome.Error("图片过大导致内存不足，请先裁剪或压缩到 10MB 以内后再分享")
+            } catch (_: Exception) {
+                return ShareImageOutcome.Error("无法处理该大图，请先裁剪或另存为小于 10MB 的 JPEG/PNG 后重试")
+            }
+            normalizedFile = normalized
+            if (isCancelled()) return ShareImageOutcome.Cancelled
+
+            val outFile = File(dir, "${staging.nameWithoutExtension}.jpg")
+            val target = if (normalized.renameTo(outFile)) {
+                normalizedFile = null
+                outFile
+            } else {
+                normalized
+            }
+            finalFile = target
+            if (isCancelled()) return ShareImageOutcome.Cancelled
+            committed = true
+            return ShareImageOutcome.Success(target.absolutePath)
+        } catch (_: OutOfMemoryError) {
+            return ShareImageOutcome.Error("图片过大导致内存不足，请先裁剪或压缩后再分享")
+        } catch (_: Exception) {
+            return if (isCancelled()) {
+                ShareImageOutcome.Cancelled
+            } else {
+                ShareImageOutcome.Error("无法读取分享的图片，请先保存到相册后再从应用内选图")
+            }
+        } finally {
+            stagingFile?.delete()
+            if (!committed) {
+                normalizedFile?.delete()
+                finalFile?.delete()
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        isActivityDestroyed = true
+        activeShareSeq.incrementAndGet()
+        clearPendingInitialShare()
+        isFlutterShareReady = false
+        nativeChannel?.setMethodCallHandler(null)
+        nativeChannel = null
+        imageExecutor.shutdownNow()
+        super.onDestroy()
     }
 
     override fun onResume() {
@@ -307,6 +777,26 @@ class MainActivity : FlutterActivity() {
             pendingApkPath = null
             launchPackageInstaller(pending)
         }
+    }
+
+    // Writes plain text to the system clipboard, tagging ClipDescription.EXTRA_IS_SENSITIVE
+    // prior to writing when requested (PersistableBundle compatible on API 24+).
+    private fun setClipboardText(text: String, sensitive: Boolean) {
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            ?: throw IllegalStateException("Clipboard service unavailable")
+        val clip = ClipData.newPlainText("", text)
+        if (sensitive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            val extras = PersistableBundle().apply {
+                val key = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    ClipDescription.EXTRA_IS_SENSITIVE
+                } else {
+                    EXTRA_IS_SENSITIVE_COMPAT
+                }
+                putBoolean(key, true)
+            }
+            clip.description.extras = extras
+        }
+        clipboard.setPrimaryClip(clip)
     }
 
     private fun saveBytesToDownloads(bytes: ByteArray, fileName: String, mimeType: String): String {

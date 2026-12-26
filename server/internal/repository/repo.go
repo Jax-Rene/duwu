@@ -15,7 +15,10 @@ import (
 	"github.com/duwu/server/internal/model"
 )
 
-var ErrNotFound = errors.New("not found")
+var (
+	ErrNotFound       = errors.New("not found")
+	ErrImportConflict = errors.New("import conflict")
+)
 
 type Store struct {
 	db *sql.DB
@@ -201,7 +204,25 @@ func (s *Store) GetItem(ctx context.Context, id string) (model.AssetItem, error)
 	return it, rows.Err()
 }
 
-func (s *Store) UpsertItem(ctx context.Context, it model.AssetItem) (model.AssetItem, error) {
+type sqlExecer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func checkInserted(res sql.Result, insertOnly bool, kind, id string) error {
+	if !insertOnly {
+		return nil
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("%w: %s %s", ErrImportConflict, kind, id)
+	}
+	return nil
+}
+
+func upsertItemTx(ctx context.Context, exec sqlExecer, it model.AssetItem, insertOnly bool) (model.AssetItem, error) {
 	now := time.Now().UTC()
 	if it.ID == "" {
 		it.ID = newID("it")
@@ -227,19 +248,14 @@ func (s *Store) UpsertItem(ctx context.Context, it model.AssetItem) (model.Asset
 	it.UpdatedAt = now
 	receiptJSON := encodeReceiptURLs(it.ReceiptURLs)
 
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return model.AssetItem{}, err
-	}
-	defer tx.Rollback()
-
-	_, err = tx.ExecContext(ctx, `
+	const insertSQL = `
 		INSERT INTO items (
 			id, name, brand, category, price, purchase_date, status, room, container,
 			warranty_end, serial_number, channel, note, image_url,
 			receipt_urls, maintenance_days, last_maintained_date,
 			recovered, retired_date, retired_reason, hidden, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	query := insertSQL + `
 		ON CONFLICT(id) DO UPDATE SET
 			name=excluded.name,
 			brand=excluded.brand,
@@ -261,8 +277,12 @@ func (s *Store) UpsertItem(ctx context.Context, it model.AssetItem) (model.Asset
 			retired_date=excluded.retired_date,
 			retired_reason=excluded.retired_reason,
 			hidden=excluded.hidden,
-			updated_at=excluded.updated_at
-	`,
+			updated_at=excluded.updated_at`
+	if insertOnly {
+		query = insertSQL + ` ON CONFLICT(id) DO NOTHING`
+	}
+
+	res, err := exec.ExecContext(ctx, query,
 		it.ID, it.Name, it.Brand, it.Category, it.Price, it.PurchaseDate,
 		string(it.Status), it.Room, it.Container, it.WarrantyEnd, it.SerialNumber,
 		it.Channel, it.Note, it.ImageURL,
@@ -273,10 +293,19 @@ func (s *Store) UpsertItem(ctx context.Context, it model.AssetItem) (model.Asset
 	if err != nil {
 		return model.AssetItem{}, err
 	}
+	if err := checkInserted(res, insertOnly, "item", it.ID); err != nil {
+		return model.AssetItem{}, err
+	}
 
 	if it.Extras != nil {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM item_extras WHERE item_id = ?`, it.ID); err != nil {
-			return model.AssetItem{}, err
+		if !insertOnly {
+			if _, err := exec.ExecContext(ctx, `DELETE FROM item_extras WHERE item_id = ?`, it.ID); err != nil {
+				return model.AssetItem{}, err
+			}
+		}
+		extraQuery := `INSERT INTO item_extras (id, item_id, name, amount, date) VALUES (?, ?, ?, ?, ?)`
+		if insertOnly {
+			extraQuery += ` ON CONFLICT(id) DO NOTHING`
 		}
 		for i := range it.Extras {
 			ex := it.Extras[i]
@@ -287,20 +316,33 @@ func (s *Store) UpsertItem(ctx context.Context, it model.AssetItem) (model.Asset
 			if ex.Date == "" {
 				ex.Date = now.Format("2006-01-02")
 			}
-			it.Extras[i] = ex
-			if _, err := tx.ExecContext(ctx,
-				`INSERT INTO item_extras (id, item_id, name, amount, date) VALUES (?, ?, ?, ?, ?)`,
-				ex.ID, ex.ItemID, ex.Name, ex.Amount, ex.Date,
-			); err != nil {
+			exRes, err := exec.ExecContext(ctx, extraQuery, ex.ID, ex.ItemID, ex.Name, ex.Amount, ex.Date)
+			if err != nil {
+				return model.AssetItem{}, err
+			}
+			if err := checkInserted(exRes, insertOnly, "extra", ex.ID); err != nil {
 				return model.AssetItem{}, err
 			}
 		}
 	}
+	return it, nil
+}
 
+func (s *Store) UpsertItem(ctx context.Context, it model.AssetItem) (model.AssetItem, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return model.AssetItem{}, err
+	}
+	defer tx.Rollback()
+
+	saved, err := upsertItemTx(ctx, tx, it, false)
+	if err != nil {
+		return model.AssetItem{}, err
+	}
 	if err := tx.Commit(); err != nil {
 		return model.AssetItem{}, err
 	}
-	return s.GetItem(ctx, it.ID)
+	return s.GetItem(ctx, saved.ID)
 }
 
 func (s *Store) AddExtra(ctx context.Context, itemID string, ex model.ItemExtra) (model.AssetItem, error) {
@@ -488,7 +530,7 @@ func (s *Store) ListWishes(ctx context.Context) ([]model.WishItem, []model.WishI
 	return waiting, archived, savedAmount, resistedCount, rows.Err()
 }
 
-func (s *Store) UpsertWish(ctx context.Context, w model.WishItem) (model.WishItem, error) {
+func upsertWishTx(ctx context.Context, exec sqlExecer, w model.WishItem, insertOnly bool) (model.WishItem, error) {
 	now := time.Now().UTC()
 	if w.ID == "" {
 		w.ID = newID("ws")
@@ -507,9 +549,10 @@ func (s *Store) UpsertWish(ctx context.Context, w model.WishItem) (model.WishIte
 	}
 	w.UpdatedAt = now
 
-	_, err := s.db.ExecContext(ctx, `
+	const insertSQL = `
 		INSERT INTO wishes (id, name, brand, category, price, created_date, cool_days, reason, image_url, status, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	query := insertSQL + `
 		ON CONFLICT(id) DO UPDATE SET
 			name=excluded.name,
 			brand=excluded.brand,
@@ -520,12 +563,26 @@ func (s *Store) UpsertWish(ctx context.Context, w model.WishItem) (model.WishIte
 			reason=excluded.reason,
 			image_url=excluded.image_url,
 			status=excluded.status,
-			updated_at=excluded.updated_at
-	`,
+			updated_at=excluded.updated_at`
+	if insertOnly {
+		query = insertSQL + ` ON CONFLICT(id) DO NOTHING`
+	}
+
+	res, err := exec.ExecContext(ctx, query,
 		w.ID, w.Name, w.Brand, w.Category, w.Price, w.CreatedDate,
 		w.CoolDays, w.Reason, w.ImageURL, string(w.Status), w.UpdatedAt.Format(time.RFC3339),
 	)
-	return w, err
+	if err != nil {
+		return model.WishItem{}, err
+	}
+	if err := checkInserted(res, insertOnly, "wish", w.ID); err != nil {
+		return model.WishItem{}, err
+	}
+	return w, nil
+}
+
+func (s *Store) UpsertWish(ctx context.Context, w model.WishItem) (model.WishItem, error) {
+	return upsertWishTx(ctx, s.db, w, false)
 }
 
 func (s *Store) UpdateWishStatus(ctx context.Context, id string, status model.WishStatus) error {
@@ -553,6 +610,15 @@ func (s *Store) DeleteWish(ctx context.Context, id string) error {
 
 // ReferencedUploadFiles returns basenames of all /uploads/<file> images referenced by items or wishes.
 func (s *Store) ReferencedUploadFiles(ctx context.Context) (map[string]bool, error) {
+	snapshot, err := s.Snapshot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return SnapshotUploadFiles(snapshot), nil
+}
+
+// SnapshotUploadFiles keeps the ZIP media list consistent with the exported snapshot.
+func SnapshotUploadFiles(snapshot model.Snapshot) map[string]bool {
 	refs := make(map[string]bool)
 	addRef := func(u string) {
 		u = strings.TrimSpace(u)
@@ -568,46 +634,53 @@ func (s *Store) ReferencedUploadFiles(ctx context.Context) (map[string]bool, err
 		}
 	}
 
-	items, err := s.ListItems(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for _, it := range items {
+	for _, it := range snapshot.Items {
 		addRef(it.ImageURL)
 		for _, r := range it.ReceiptURLs {
 			addRef(r)
 		}
 	}
 
-	waiting, archived, _, _, err := s.ListWishes(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for _, w := range waiting {
+	for _, w := range snapshot.Wishes {
 		addRef(w.ImageURL)
 	}
-	for _, w := range archived {
+	for _, w := range snapshot.ArchivedWishes {
 		addRef(w.ImageURL)
 	}
-	return refs, nil
+	return refs
 }
 
-// ImportSnapshot replaces or merges a backup snapshot cleanly.
+// ImportSnapshot merges a backup snapshot atomically inside a single transaction.
 func (s *Store) ImportSnapshot(ctx context.Context, snap model.Snapshot) error {
+	return s.importSnapshot(ctx, snap, false)
+}
+
+// ImportSnapshotInsertOnly inserts only non-colliding snapshot rows atomically inside a single transaction.
+func (s *Store) ImportSnapshotInsertOnly(ctx context.Context, snap model.Snapshot) error {
+	return s.importSnapshot(ctx, snap, true)
+}
+
+func (s *Store) importSnapshot(ctx context.Context, snap model.Snapshot, insertOnly bool) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
 	for _, it := range snap.Items {
-		if _, err := s.UpsertItem(ctx, it); err != nil {
+		if _, err := upsertItemTx(ctx, tx, it, insertOnly); err != nil {
 			return fmt.Errorf("import item %s: %w", it.ID, err)
 		}
 	}
 	for _, w := range snap.Wishes {
-		if _, err := s.UpsertWish(ctx, w); err != nil {
+		if _, err := upsertWishTx(ctx, tx, w, insertOnly); err != nil {
 			return fmt.Errorf("import wish %s: %w", w.ID, err)
 		}
 	}
 	for _, w := range snap.ArchivedWishes {
-		if _, err := s.UpsertWish(ctx, w); err != nil {
+		if _, err := upsertWishTx(ctx, tx, w, insertOnly); err != nil {
 			return fmt.Errorf("import archived wish %s: %w", w.ID, err)
 		}
 	}
-	return nil
+	return tx.Commit()
 }

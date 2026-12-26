@@ -6,24 +6,11 @@ import 'package:http/http.dart' as http;
 
 import '../../domain/models/item.dart';
 import '../../domain/models/wish.dart';
+import 'media_integrity.dart';
+import 'native_bridge.dart';
+import 'server_bind_policy.dart';
 
-class ServerConfig {
-  const ServerConfig({
-    this.baseUrl = '',
-    this.apiToken = '',
-  });
-
-  final String baseUrl;
-  final String apiToken;
-
-  bool get isConfigured =>
-      baseUrl.trim().isNotEmpty && apiToken.trim().isNotEmpty;
-
-  String get normalizedBaseUrl {
-    final trimmed = baseUrl.trim();
-    return trimmed.endsWith('/') ? trimmed.substring(0, trimmed.length - 1) : trimmed;
-  }
-}
+export 'server_bind_policy.dart';
 
 class AiConfigStatus {
   const AiConfigStatus({
@@ -91,8 +78,14 @@ class AiRecognizeResult {
       room: item['room'] as String? ?? '书房',
       container: item['container'] as String? ?? '桌面',
       note: item['note'] as String? ?? '',
-      stickerUrl: json['stickerUrl'] as String? ?? '',
-      originalUrl: json['originalUrl'] as String? ?? '',
+      stickerUrl: sanitizeUntrustedMediaUrl(
+        json['stickerUrl'] as String? ?? '',
+        allowAsset: false,
+      ),
+      originalUrl: sanitizeUntrustedMediaUrl(
+        json['originalUrl'] as String? ?? '',
+        allowAsset: false,
+      ),
       imageModelUsed: json['imageModelUsed'] as String? ?? '',
       warning: json['warning'] as String? ?? '',
     );
@@ -239,11 +232,17 @@ class ParsedLinkItem {
       price: (json['price'] as num?)?.toDouble() ?? 0,
       platform: json['platform'] as String? ?? '其他',
       reason: json['reason'] as String? ?? '',
-      sourceUrl: json['sourceUrl'] as String? ?? '',
+      sourceUrl: sanitizeUntrustedWebUrl(json['sourceUrl'] as String? ?? ''),
       room: room.isEmpty ? '书房' : room,
       container: json['container'] as String? ?? '',
-      imageUrl: json['imageUrl'] as String? ?? '',
-      stickerUrl: json['stickerUrl'] as String? ?? '',
+      imageUrl: sanitizeUntrustedMediaUrl(
+        json['imageUrl'] as String? ?? '',
+        allowAsset: false,
+      ),
+      stickerUrl: sanitizeUntrustedMediaUrl(
+        json['stickerUrl'] as String? ?? '',
+        allowAsset: false,
+      ),
       contentFetched: json['contentFetched'] as bool? ?? false,
       imageFetched: json['imageFetched'] as bool? ?? false,
       warning: json['warning'] as String? ?? '',
@@ -304,83 +303,131 @@ class CleanupUploadsResult {
   }
 }
 
+// API requests are always for the validated, user-confirmed origin. This also
+// covers multipart uploads and prevents an automatic follow with credentials.
+class _OriginClient extends http.BaseClient {
+  _OriginClient(this._inner);
+  final http.Client _inner;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) {
+    request.followRedirects = false;
+    return _inner.send(request);
+  }
+
+  @override
+  void close() => _inner.close();
+}
+
 class ApiClient {
-  ApiClient({http.Client? client}) : _client = client ?? http.Client();
+  ApiClient({http.Client? client, UploadImageNormalizer? imageNormalizer})
+    : _client = _OriginClient(client ?? http.Client()),
+      _imageNormalizer =
+          imageNormalizer ??
+          NativeBridgeService.instance.normalizeImageForUpload;
 
   final http.Client _client;
+  final UploadImageNormalizer _imageNormalizer;
   static const _timeout = Duration(seconds: 8);
+
+  Uri _endpoint(ServerConfig cfg, String path) {
+    final validated = requireValidServerConfig(cfg);
+    return Uri.parse('${validated.normalizedBaseUrl}$path');
+  }
 
   Map<String, String> _headers(ServerConfig cfg, {bool jsonBody = true}) {
     return {
       if (jsonBody) 'Content-Type': 'application/json; charset=utf-8',
-      if (cfg.apiToken.trim().isNotEmpty) 'Authorization': 'Bearer ${cfg.apiToken.trim()}',
+      if (cfg.apiToken.trim().isNotEmpty)
+        'Authorization': 'Bearer ${cfg.apiToken.trim()}',
     };
   }
 
   Future<bool> checkHealth(ServerConfig cfg) async {
     if (!cfg.isConfigured) return false;
-    final res = await _client
-        .get(Uri.parse('${cfg.normalizedBaseUrl}/healthz'))
-        .timeout(_timeout);
+    final res = await _client.get(_endpoint(cfg, '/healthz')).timeout(_timeout);
     return res.statusCode == 200;
   }
 
   Future<DuwuSnapshot> fetchSnapshot(ServerConfig cfg) async {
     final res = await _client
         .get(
-          Uri.parse('${cfg.normalizedBaseUrl}/api/v1/snapshot'),
+          _endpoint(cfg, '/api/v1/snapshot'),
           headers: _headers(cfg, jsonBody: false),
         )
         .timeout(_timeout);
     _ensureOk(res);
-    return DuwuSnapshot.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
+    return sanitizeUntrustedSnapshot(
+      DuwuSnapshot.fromJson(jsonDecode(res.body) as Map<String, dynamic>),
+    );
   }
 
   Future<AssetItem> upsertItem(ServerConfig cfg, AssetItem item) async {
+    final safeItem = sanitizeUntrustedAssetItem(item);
     final res = await _client
         .put(
-          Uri.parse('${cfg.normalizedBaseUrl}/api/v1/items/${item.id}'),
+          _endpoint(cfg, '/api/v1/items/${safeItem.id}'),
           headers: _headers(cfg),
-          body: jsonEncode(item.toJson()),
+          body: jsonEncode(safeItem.toJson()),
         )
         .timeout(_timeout);
     _ensureOk(res);
-    return AssetItem.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
+    return sanitizeUntrustedAssetItem(
+      AssetItem.fromJson(jsonDecode(res.body) as Map<String, dynamic>),
+    );
   }
 
-  Future<AssetItem> addExtra(ServerConfig cfg, String itemId, ItemExtra extra) async {
+  Future<AssetItem> addExtra(
+    ServerConfig cfg,
+    String itemId,
+    ItemExtra extra,
+  ) async {
     final res = await _client
         .post(
-          Uri.parse('${cfg.normalizedBaseUrl}/api/v1/items/$itemId/extras'),
+          _endpoint(cfg, '/api/v1/items/$itemId/extras'),
           headers: _headers(cfg),
           body: jsonEncode(extra.toJson()),
         )
         .timeout(_timeout);
     _ensureOk(res);
-    return AssetItem.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
+    return sanitizeUntrustedAssetItem(
+      AssetItem.fromJson(jsonDecode(res.body) as Map<String, dynamic>),
+    );
   }
 
-  Future<AssetItem> updateExtra(ServerConfig cfg, String itemId, ItemExtra extra) async {
+  Future<AssetItem> updateExtra(
+    ServerConfig cfg,
+    String itemId,
+    ItemExtra extra,
+  ) async {
     final res = await _client
         .put(
-          Uri.parse('${cfg.normalizedBaseUrl}/api/v1/items/$itemId/extras/${extra.id}'),
+          _endpoint(cfg, '/api/v1/items/$itemId/extras/${extra.id}'),
           headers: _headers(cfg),
           body: jsonEncode(extra.toJson()),
         )
         .timeout(_timeout);
     _ensureOk(res);
-    return AssetItem.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
+    return sanitizeUntrustedAssetItem(
+      AssetItem.fromJson(jsonDecode(res.body) as Map<String, dynamic>),
+    );
   }
 
-  Future<AssetItem> deleteExtra(ServerConfig cfg, String itemId, String extraId) async {
+  Future<AssetItem> deleteExtra(
+    ServerConfig cfg,
+    String itemId,
+    String extraId,
+  ) async {
     final res = await _client
         .delete(
-          Uri.parse('${cfg.normalizedBaseUrl}/api/v1/items/$itemId/extras/$extraId'),
+          _endpoint(cfg, '/api/v1/items/$itemId/extras/$extraId'),
           headers: _headers(cfg, jsonBody: false),
         )
         .timeout(_timeout);
     _ensureOk(res);
-    return AssetItem.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
+    return sanitizeUntrustedAssetItem(
+      AssetItem.fromJson(jsonDecode(res.body) as Map<String, dynamic>),
+    );
   }
 
   Future<void> renameSpace(
@@ -392,7 +439,7 @@ class ApiClient {
   }) async {
     final res = await _client
         .post(
-          Uri.parse('${cfg.normalizedBaseUrl}/api/v1/spaces/rename'),
+          _endpoint(cfg, '/api/v1/spaces/rename'),
           headers: _headers(cfg),
           body: jsonEncode({
             'oldRoom': oldRoom,
@@ -413,7 +460,7 @@ class ApiClient {
   }) async {
     final res = await _client
         .post(
-          Uri.parse('${cfg.normalizedBaseUrl}/api/v1/spaces/move'),
+          _endpoint(cfg, '/api/v1/spaces/move'),
           headers: _headers(cfg),
           body: jsonEncode({
             'itemIds': itemIds,
@@ -434,7 +481,7 @@ class ApiClient {
   }) async {
     final res = await _client
         .post(
-          Uri.parse('${cfg.normalizedBaseUrl}/api/v1/items/$itemId/retire'),
+          _endpoint(cfg, '/api/v1/items/$itemId/retire'),
           headers: _headers(cfg),
           body: jsonEncode({
             'recovered': recovered,
@@ -444,13 +491,15 @@ class ApiClient {
         )
         .timeout(_timeout);
     _ensureOk(res);
-    return AssetItem.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
+    return sanitizeUntrustedAssetItem(
+      AssetItem.fromJson(jsonDecode(res.body) as Map<String, dynamic>),
+    );
   }
 
   Future<void> deleteItem(ServerConfig cfg, String itemId) async {
     final res = await _client
         .delete(
-          Uri.parse('${cfg.normalizedBaseUrl}/api/v1/items/$itemId'),
+          _endpoint(cfg, '/api/v1/items/$itemId'),
           headers: _headers(cfg, jsonBody: false),
         )
         .timeout(_timeout);
@@ -460,21 +509,28 @@ class ApiClient {
   }
 
   Future<WishItem> upsertWish(ServerConfig cfg, WishItem wish) async {
+    final safeWish = sanitizeUntrustedWishItem(wish);
     final res = await _client
         .put(
-          Uri.parse('${cfg.normalizedBaseUrl}/api/v1/wishes/${wish.id}'),
+          _endpoint(cfg, '/api/v1/wishes/${safeWish.id}'),
           headers: _headers(cfg),
-          body: jsonEncode(wish.toJson()),
+          body: jsonEncode(safeWish.toJson()),
         )
         .timeout(_timeout);
     _ensureOk(res);
-    return WishItem.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
+    return sanitizeUntrustedWishItem(
+      WishItem.fromJson(jsonDecode(res.body) as Map<String, dynamic>),
+    );
   }
 
-  Future<void> updateWishStatus(ServerConfig cfg, String wishId, WishStatus status) async {
+  Future<void> updateWishStatus(
+    ServerConfig cfg,
+    String wishId,
+    WishStatus status,
+  ) async {
     final res = await _client
         .patch(
-          Uri.parse('${cfg.normalizedBaseUrl}/api/v1/wishes/$wishId/status'),
+          _endpoint(cfg, '/api/v1/wishes/$wishId/status'),
           headers: _headers(cfg),
           body: jsonEncode({'status': status.value}),
         )
@@ -487,7 +543,7 @@ class ApiClient {
   Future<void> deleteWish(ServerConfig cfg, String wishId) async {
     final res = await _client
         .delete(
-          Uri.parse('${cfg.normalizedBaseUrl}/api/v1/wishes/$wishId'),
+          _endpoint(cfg, '/api/v1/wishes/$wishId'),
           headers: _headers(cfg, jsonBody: false),
         )
         .timeout(_timeout);
@@ -496,31 +552,65 @@ class ApiClient {
     }
   }
 
-  Future<String> uploadImage(ServerConfig cfg, File file) async {
-    final req = http.MultipartRequest(
-      'POST',
-      Uri.parse('${cfg.normalizedBaseUrl}/api/v1/uploads'),
+  Future<http.Response> _sendImageMultipart(
+    ServerConfig cfg,
+    String path,
+    File file, {
+    required Duration timeout,
+  }) async {
+    final endpoint = _endpoint(cfg, path);
+    final prepared = await prepareImageForUpload(
+      file,
+      normalizer: _imageNormalizer,
     );
-    if (cfg.apiToken.trim().isNotEmpty) {
-      req.headers['Authorization'] = 'Bearer ${cfg.apiToken.trim()}';
+    try {
+      final req = http.MultipartRequest('POST', endpoint);
+      if (cfg.apiToken.trim().isNotEmpty) {
+        req.headers['Authorization'] = 'Bearer ${cfg.apiToken.trim()}';
+      }
+      req.files.add(
+        await http.MultipartFile.fromPath(
+          'file',
+          prepared.file.path,
+          filename: prepared.uploadFilename,
+        ),
+      );
+      final res = await _client
+          .send(req)
+          .then(http.Response.fromStream)
+          .timeout(timeout);
+      _ensureOk(res);
+      return res;
+    } finally {
+      await prepared.dispose();
     }
-    req.files.add(await http.MultipartFile.fromPath('file', file.path));
-    final streamed = await req.send().timeout(const Duration(seconds: 20));
-    final res = await http.Response.fromStream(streamed);
-    _ensureOk(res);
+  }
+
+  Future<String> uploadImage(ServerConfig cfg, File file) async {
+    final res = await _sendImageMultipart(
+      cfg,
+      '/api/v1/uploads',
+      file,
+      timeout: const Duration(seconds: 20),
+    );
     final body = jsonDecode(res.body) as Map<String, dynamic>;
-    return body['url'] as String? ?? '';
+    return sanitizeUntrustedMediaUrl(
+      body['url'] as String? ?? '',
+      allowAsset: false,
+    );
   }
 
   Future<AiConfigStatus> getAiConfig(ServerConfig cfg) async {
     final res = await _client
         .get(
-          Uri.parse('${cfg.normalizedBaseUrl}/api/v1/ai/config'),
+          _endpoint(cfg, '/api/v1/ai/config'),
           headers: _headers(cfg, jsonBody: false),
         )
         .timeout(_timeout);
     _ensureOk(res);
-    return AiConfigStatus.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
+    return AiConfigStatus.fromJson(
+      jsonDecode(res.body) as Map<String, dynamic>,
+    );
   }
 
   Future<AiConfigStatus> saveAiConfig(
@@ -531,10 +621,11 @@ class ApiClient {
   }) async {
     final res = await _client
         .put(
-          Uri.parse('${cfg.normalizedBaseUrl}/api/v1/ai/config'),
+          _endpoint(cfg, '/api/v1/ai/config'),
           headers: _headers(cfg),
           body: jsonEncode({
-            if (apiKey != null && apiKey.trim().isNotEmpty) 'apiKey': apiKey.trim(),
+            if (apiKey != null && apiKey.trim().isNotEmpty)
+              'apiKey': apiKey.trim(),
             if (imageModel != null && imageModel.trim().isNotEmpty)
               'imageModel': imageModel.trim(),
             if (visionModel != null && visionModel.trim().isNotEmpty)
@@ -543,22 +634,21 @@ class ApiClient {
         )
         .timeout(_timeout);
     _ensureOk(res);
-    return AiConfigStatus.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
+    return AiConfigStatus.fromJson(
+      jsonDecode(res.body) as Map<String, dynamic>,
+    );
   }
 
   Future<AiRecognizeResult> recognizePhoto(ServerConfig cfg, File file) async {
-    final req = http.MultipartRequest(
-      'POST',
-      Uri.parse('${cfg.normalizedBaseUrl}/api/v1/ai/recognize'),
+    final res = await _sendImageMultipart(
+      cfg,
+      '/api/v1/ai/recognize',
+      file,
+      timeout: const Duration(seconds: 95),
     );
-    if (cfg.apiToken.trim().isNotEmpty) {
-      req.headers['Authorization'] = 'Bearer ${cfg.apiToken.trim()}';
-    }
-    req.files.add(await http.MultipartFile.fromPath('file', file.path));
-    final streamed = await req.send().timeout(const Duration(seconds: 95));
-    final res = await http.Response.fromStream(streamed);
-    _ensureOk(res);
-    return AiRecognizeResult.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
+    return AiRecognizeResult.fromJson(
+      jsonDecode(res.body) as Map<String, dynamic>,
+    );
   }
 
   Future<String> generateSticker(
@@ -569,7 +659,7 @@ class ApiClient {
   }) async {
     final res = await _client
         .post(
-          Uri.parse('${cfg.normalizedBaseUrl}/api/v1/ai/sticker'),
+          _endpoint(cfg, '/api/v1/ai/sticker'),
           headers: _headers(cfg),
           body: jsonEncode({
             'name': name,
@@ -580,24 +670,22 @@ class ApiClient {
         .timeout(const Duration(seconds: 95));
     _ensureOk(res);
     final body = jsonDecode(res.body) as Map<String, dynamic>;
-    return body['stickerUrl'] as String? ?? '';
+    return sanitizeUntrustedMediaUrl(
+      body['stickerUrl'] as String? ?? '',
+      allowAsset: false,
+    );
   }
 
   Future<ParseOrdersResponse> parseOrderScreenshot(
     ServerConfig cfg,
     File file,
   ) async {
-    final req = http.MultipartRequest(
-      'POST',
-      Uri.parse('${cfg.normalizedBaseUrl}/api/v1/ai/parse-orders'),
+    final res = await _sendImageMultipart(
+      cfg,
+      '/api/v1/ai/parse-orders',
+      file,
+      timeout: const Duration(seconds: 70),
     );
-    if (cfg.apiToken.trim().isNotEmpty) {
-      req.headers['Authorization'] = 'Bearer ${cfg.apiToken.trim()}';
-    }
-    req.files.add(await http.MultipartFile.fromPath('file', file.path));
-    final streamed = await req.send().timeout(const Duration(seconds: 70));
-    final res = await http.Response.fromStream(streamed);
-    _ensureOk(res);
     return ParseOrdersResponse.fromJson(
       jsonDecode(res.body) as Map<String, dynamic>,
     );
@@ -611,7 +699,7 @@ class ApiClient {
   }) async {
     final res = await _client
         .post(
-          Uri.parse('${cfg.normalizedBaseUrl}/api/v1/ai/parse-link'),
+          _endpoint(cfg, '/api/v1/ai/parse-link'),
           headers: _headers(cfg),
           body: jsonEncode({
             'text': text,
@@ -627,16 +715,26 @@ class ApiClient {
     );
   }
 
-  Future<DuwuSnapshot> importSnapshot(ServerConfig cfg, DuwuSnapshot snap) async {
+  Future<DuwuSnapshot> importSnapshot(
+    ServerConfig cfg,
+    DuwuSnapshot snap, {
+    bool insertOnly = false,
+  }) async {
+    final safeSnap = sanitizeUntrustedSnapshot(snap);
     final res = await _client
         .post(
-          Uri.parse('${cfg.normalizedBaseUrl}/api/v1/backup/import'),
-          headers: _headers(cfg),
-          body: jsonEncode(snap.toJson()),
+          _endpoint(cfg, '/api/v1/backup/import'),
+          headers: {
+            ..._headers(cfg),
+            if (insertOnly) 'X-Duwu-Insert-Only': '1',
+          },
+          body: jsonEncode(safeSnap.toJson()),
         )
         .timeout(const Duration(seconds: 15));
     _ensureOk(res);
-    return DuwuSnapshot.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
+    return sanitizeUntrustedSnapshot(
+      DuwuSnapshot.fromJson(jsonDecode(res.body) as Map<String, dynamic>),
+    );
   }
 
   Future<ResaleCopyResult> generateResaleCopy(
@@ -647,7 +745,7 @@ class ApiClient {
   }) async {
     final res = await _client
         .post(
-          Uri.parse('${cfg.normalizedBaseUrl}/api/v1/ai/resale-copy'),
+          _endpoint(cfg, '/api/v1/ai/resale-copy'),
           headers: _headers(cfg),
           body: jsonEncode({
             'name': item.name,
@@ -676,7 +774,7 @@ class ApiClient {
   Future<Uint8List> downloadBackupZip(ServerConfig cfg) async {
     final res = await _client
         .get(
-          Uri.parse('${cfg.normalizedBaseUrl}/api/v1/backup/export-zip'),
+          _endpoint(cfg, '/api/v1/backup/export-zip'),
           headers: _headers(cfg, jsonBody: false),
         )
         .timeout(const Duration(seconds: 60));
@@ -687,7 +785,7 @@ class ApiClient {
   Future<Uint8List> downloadExportCsv(ServerConfig cfg) async {
     final res = await _client
         .get(
-          Uri.parse('${cfg.normalizedBaseUrl}/api/v1/backup/export-csv'),
+          _endpoint(cfg, '/api/v1/backup/export-csv'),
           headers: _headers(cfg, jsonBody: false),
         )
         .timeout(const Duration(seconds: 20));
@@ -698,7 +796,7 @@ class ApiClient {
   Future<CleanupUploadsResult> cleanupOrphanUploads(ServerConfig cfg) async {
     final res = await _client
         .post(
-          Uri.parse('${cfg.normalizedBaseUrl}/api/v1/maintenance/cleanup-uploads'),
+          _endpoint(cfg, '/api/v1/maintenance/cleanup-uploads'),
           headers: _headers(cfg, jsonBody: false),
         )
         .timeout(const Duration(seconds: 25));
@@ -710,7 +808,12 @@ class ApiClient {
 
   void _ensureOk(http.Response res) {
     if (res.statusCode < 200 || res.statusCode >= 300) {
-      throw HttpException('Server error ${res.statusCode}: ${res.body}');
+      throw ApiHttpException(
+        res.statusCode,
+        'Server error ${res.statusCode}',
+        responseBody: res.body,
+        uri: res.request?.url,
+      );
     }
   }
 }

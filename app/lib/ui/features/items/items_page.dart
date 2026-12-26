@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../../data/services/server_bind_policy.dart';
 import '../../../domain/models/item.dart';
 import '../../core/formatters.dart';
 import '../../core/theme.dart';
@@ -10,6 +11,7 @@ import '../../core/widgets.dart';
 import '../app_view_model.dart';
 import '../settings/settings_page.dart';
 import '../share/share_poster_page.dart';
+import 'add_item_sheet.dart';
 import 'hidden_items_page.dart';
 import 'item_detail_page.dart';
 
@@ -18,10 +20,12 @@ class ItemsPage extends StatefulWidget {
     super.key,
     required this.vm,
     this.searchTrigger,
+    this.onOpenSettings,
   });
 
   final AppViewModel vm;
   final ValueListenable<int>? searchTrigger;
+  final VoidCallback? onOpenSettings;
 
   @override
   State<ItemsPage> createState() => _ItemsPageState();
@@ -67,11 +71,13 @@ class _ItemsPageState extends State<ItemsPage> {
       listenable: vm,
       builder: (context, _) {
         final items = vm.filteredItems;
+        final serverNotice = _resolveServerStatusNotice(vm);
         return RefreshIndicator(
           color: c.ink,
           backgroundColor: c.surface,
           onRefresh: () async {
-            if (vm.serverConfig.isConfigured) {
+            if (vm.serverConfig.isConfigured &&
+                !(serverNotice?.replacesSyncStatus ?? false)) {
               await vm.syncNow();
             }
           },
@@ -94,96 +100,11 @@ class _ItemsPageState extends State<ItemsPage> {
               // Editorial Typography-Only Asset Summary (No heavy hero box)
               SliverToBoxAdapter(
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 10, 20, 18),
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 18),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
-                        children: [
-                          Text(
-                            '在役总资产 · ${vm.inUseItems.length} 件',
-                            style: TextStyle(fontSize: 12.5, color: c.inkSecondary),
-                          ),
-                          const SizedBox(width: 6),
-                          GestureDetector(
-                            onTap: vm.togglePrivacy,
-                            child: Icon(
-                              vm.privacyMode
-                                  ? Icons.visibility_off_outlined
-                                  : Icons.visibility_outlined,
-                              size: 15,
-                              color: c.inkTertiary,
-                            ),
-                          ),
-                          if (vm.syncing) ...[
-                            const Spacer(),
-                            SizedBox(
-                              width: 12,
-                              height: 12,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 1.5,
-                                color: c.inkTertiary,
-                              ),
-                            ),
-                          ] else ...[
-                            const Spacer(),
-                            GestureDetector(
-                              onTap: () {
-                                if (vm.serverConfig.isConfigured &&
-                                    (vm.pendingSyncCount > 0 || vm.lastSyncError != null)) {
-                                  vm.syncNow();
-                                } else {
-                                  Navigator.of(context).push(
-                                    CupertinoPageRoute(
-                                      builder: (_) => SettingsPage(vm: vm),
-                                    ),
-                                  );
-                                }
-                              },
-                              behavior: HitTestBehavior.opaque,
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Container(
-                                    width: 6,
-                                    height: 6,
-                                    decoration: BoxDecoration(
-                                      color: !vm.serverConfig.isConfigured
-                                          ? c.ochre
-                                          : (vm.lastSyncError != null
-                                              ? c.crimson
-                                              : (vm.pendingSyncCount > 0
-                                                  ? c.ochre
-                                                  : c.sage)),
-                                      shape: BoxShape.circle,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 5),
-                                  Text(
-                                    !vm.serverConfig.isConfigured
-                                        ? '未连服务器 · 点击绑定'
-                                        : (vm.pendingSyncCount > 0
-                                            ? '待同步 ${vm.pendingSyncCount} 条 · 点击重试'
-                                            : (vm.lastSyncError != null
-                                                ? '同步异常 · 点击重试'
-                                                : '云端已同步')),
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      color: (!vm.serverConfig.isConfigured ||
-                                              vm.pendingSyncCount > 0)
-                                          ? c.ochre
-                                          : (vm.lastSyncError != null
-                                              ? c.crimson
-                                              : c.inkTertiary),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                      const SizedBox(height: 6),
+                      _buildAssetStatus(c, vm, serverNotice),
                       Text(
                         formatMoney(vm.totalActiveValue, privacy: vm.privacyMode),
                         style: TextStyle(
@@ -196,7 +117,9 @@ class _ItemsPageState extends State<ItemsPage> {
                         ),
                       ),
                       const SizedBox(height: 10),
-                      Row(
+                      Wrap(
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        runSpacing: 6,
                         children: [
                           _scopeButton(
                             context,
@@ -230,6 +153,8 @@ class _ItemsPageState extends State<ItemsPage> {
                           ),
                         ],
                       ),
+                      if (serverNotice != null)
+                        _buildServerNoticeBanner(c, vm, serverNotice),
                     ],
                   ),
                 ),
@@ -241,42 +166,17 @@ class _ItemsPageState extends State<ItemsPage> {
                   decoration: BoxDecoration(
                     border: Border(bottom: BorderSide(color: c.hairline, width: 0.6)),
                   ),
-                  height: 36,
-                  child: ListView.separated(
+                  child: SingleChildScrollView(
                     padding: const EdgeInsets.symmetric(horizontal: 20),
                     scrollDirection: Axis.horizontal,
-                    itemCount: vm.allCategoryTabs.length,
-                    separatorBuilder: (_, _) => const SizedBox(width: 22),
-                    itemBuilder: (context, idx) {
-                      final cat = vm.allCategoryTabs[idx];
-                      final selected = vm.category == cat;
-                      return GestureDetector(
-                        onTap: () => vm.setCategory(cat),
-                        behavior: HitTestBehavior.opaque,
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Text(
-                              cat,
-                              style: TextStyle(
-                                fontSize: 13.5,
-                                fontWeight:
-                                    selected ? FontWeight.w600 : FontWeight.w400,
-                                color: selected ? c.ink : c.inkTertiary,
-                              ),
-                            ),
-                            Container(
-                              width: 16,
-                              height: 2,
-                              decoration: BoxDecoration(
-                                color: selected ? c.ink : Colors.transparent,
-                                borderRadius: BorderRadius.circular(1),
-                              ),
-                            ),
-                          ],
-                        ),
-                      );
-                    },
+                    child: Row(
+                      children: [
+                        for (var idx = 0; idx < vm.allCategoryTabs.length; idx++) ...[
+                          if (idx > 0) const SizedBox(width: 22),
+                          _buildCategoryTab(c, vm, vm.allCategoryTabs[idx]),
+                        ],
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -287,42 +187,20 @@ class _ItemsPageState extends State<ItemsPage> {
               if (items.isEmpty)
                 SliverFillRemaining(
                   hasScrollBody: false,
-                  child: Center(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 32),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            vm.allItems.isEmpty ? '万物有归处' : '暂无符合筛选的物品',
-                            style: TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w500,
-                              color: c.inkSecondary,
-                            ),
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            vm.allItems.isEmpty
-                                ? '点击右下角 + 记录你的第一件真实物品'
-                                : '试试切换上方的分类或状态筛选',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(fontSize: 12.5, color: c.inkTertiary),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
+                  child: _buildEmptyState(context, c, vm),
                 )
               else if (vm.gridLayout)
                 SliverPadding(
                   padding: const EdgeInsets.fromLTRB(20, 0, 20, 124),
                   sliver: SliverGrid(
-                    gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                       crossAxisCount: 2,
                       mainAxisSpacing: 12,
                       crossAxisSpacing: 12,
-                      childAspectRatio: 0.78,
+                      childAspectRatio: (MediaQuery.sizeOf(context).width < 350 ||
+                              MediaQuery.textScalerOf(context).scale(12) > 14)
+                          ? 0.60
+                          : 0.78,
                     ),
                     delegate: SliverChildBuilderDelegate(
                       (context, i) => _GridItemCard(
@@ -358,6 +236,518 @@ class _ItemsPageState extends State<ItemsPage> {
           ),
         );
       },
+    );
+  }
+
+  void _openSettings(AppViewModel vm) {
+    final override = widget.onOpenSettings;
+    if (override != null) {
+      override();
+      return;
+    }
+    Navigator.of(context).push(
+      CupertinoPageRoute(builder: (_) => SettingsPage(vm: vm)),
+    );
+  }
+
+  _ServerStatusNotice? _resolveServerStatusNotice(AppViewModel vm) {
+    final cfg = vm.serverConfig;
+    final bound = cfg.isConfigured;
+    final warning = vm.serverConfigWarning?.trim();
+    final hasWarning = warning != null && warning.isNotEmpty;
+
+    if (!bound) {
+      if (hasWarning) {
+        return _ServerStatusNotice(
+          chipLabel: '凭证受限 · 设置',
+          bannerMessage: warning,
+          icon: Icons.lock_outline_rounded,
+          replacesSyncStatus: true,
+        );
+      }
+      return null;
+    }
+
+    final validation = validateServerUrl(
+      cfg.baseUrl,
+      allowInsecureLanHttp: cfg.allowInsecureLanHttp,
+    );
+    if (!validation.isAllowed) {
+      final pending = vm.pendingSyncCount;
+      switch (validation.status) {
+        case ServerUrlStatus.requiresLanHttpConfirmation:
+          return _ServerStatusNotice(
+            chipLabel: '需确认 · 设置',
+            bannerMessage: pending > 0
+                ? '局域网 HTTP 同步需先确认风险（$pending 条待同步）'
+                : '局域网 HTTP 同步需先在设置中确认风险',
+            icon: Icons.warning_amber_rounded,
+            replacesSyncStatus: true,
+          );
+        case ServerUrlStatus.publicHttpRejected:
+          return const _ServerStatusNotice(
+            chipLabel: '需改用 HTTPS',
+            bannerMessage: '公网服务器须改用 HTTPS 才能同步',
+            icon: Icons.warning_amber_rounded,
+            replacesSyncStatus: true,
+          );
+        default:
+          return const _ServerStatusNotice(
+            chipLabel: '配置需更新',
+            bannerMessage: '服务器地址无效，请在设置中更新',
+            icon: Icons.warning_amber_rounded,
+            replacesSyncStatus: true,
+          );
+      }
+    }
+
+    if (hasWarning) {
+      return _ServerStatusNotice(
+        chipLabel: '凭证提醒 · 设置',
+        bannerMessage: warning,
+        icon: Icons.warning_amber_rounded,
+        replacesSyncStatus: false,
+      );
+    }
+
+    return null;
+  }
+
+  Widget _buildServerNoticeBanner(
+    DuwuColors c,
+    AppViewModel vm,
+    _ServerStatusNotice notice,
+  ) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Semantics(
+        button: true,
+        hint: '打开自托管设置',
+        child: Material(
+          color: c.ochre.withValues(alpha: c.isDark ? 0.14 : 0.10),
+          borderRadius: BorderRadius.circular(12),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: () => _openSettings(vm),
+            child: Container(
+              constraints: const BoxConstraints(minHeight: 44),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: c.ochre.withValues(alpha: c.isDark ? 0.38 : 0.30),
+                  width: 0.8,
+                ),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Icon(notice.icon, size: 16, color: c.ochre),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      notice.bannerMessage,
+                      style: TextStyle(
+                        fontSize: 12,
+                        height: 1.35,
+                        color: c.ink,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        '去设置',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: c.ochre,
+                        ),
+                      ),
+                      const SizedBox(width: 1),
+                      Icon(
+                        Icons.chevron_right_rounded,
+                        size: 15,
+                        color: c.ochre,
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAssetStatus(
+    DuwuColors c,
+    AppViewModel vm,
+    _ServerStatusNotice? notice,
+  ) {
+    final bound = vm.serverConfig.isConfigured;
+    final pending = vm.pendingSyncCount;
+    final failed = vm.lastSyncError != null;
+    final statusReplaced = notice != null && notice.replacesSyncStatus;
+    final retry = !statusReplaced && bound && (pending > 0 || failed);
+    final status = statusReplaced
+        ? notice.chipLabel
+        : !bound
+        ? '仅存本机 · 绑定'
+        : pending > 0
+        ? '待同步 $pending 条 · 重试'
+        : failed
+        ? '同步失败 · 重试'
+        : '云端已同步';
+    final marker = statusReplaced
+        ? c.ochre
+        : !bound
+        ? c.inkTertiary
+        : failed
+        ? c.crimson
+        : pending > 0
+        ? c.ochre
+        : c.sage;
+    final statusColor = statusReplaced
+        ? c.ochre
+        : (failed && bound ? c.crimson : c.inkSecondary);
+
+    return Row(
+      children: [
+        Flexible(
+          child: Semantics(
+            button: true,
+            hint: vm.privacyMode ? '显示金额' : '隐藏金额',
+            child: GestureDetector(
+              onTap: vm.togglePrivacy,
+              behavior: HitTestBehavior.opaque,
+              child: SizedBox(
+                height: 44,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        '在役总资产 · ${vm.inUseItems.length} 件',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12.5, color: c.inkSecondary),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Icon(
+                      vm.privacyMode
+                          ? Icons.visibility_off_outlined
+                          : Icons.visibility_outlined,
+                      size: 16,
+                      color: c.inkTertiary,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 10),
+        Flexible(
+          child: Align(
+            alignment: Alignment.centerRight,
+            child: vm.syncing
+                ? SizedBox.square(
+                    dimension: 13,
+                    child: CircularProgressIndicator(
+                      semanticsLabel: '正在同步',
+                      strokeWidth: 1.5,
+                      color: c.inkTertiary,
+                    ),
+                  )
+                : Semantics(
+                    button: true,
+                    hint: retry ? '重试同步' : '打开自托管设置',
+                    child: GestureDetector(
+                      onTap: () {
+                        if (retry) {
+                          vm.syncNow();
+                          return;
+                        }
+                        _openSettings(vm);
+                      },
+                      behavior: HitTestBehavior.opaque,
+                      child: SizedBox(
+                        height: 44,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (statusReplaced)
+                              Icon(notice.icon, size: 14, color: marker)
+                            else if (bound)
+                              Container(
+                                width: 6,
+                                height: 6,
+                                decoration: BoxDecoration(
+                                  color: marker,
+                                  shape: BoxShape.circle,
+                                ),
+                              )
+                            else
+                              Icon(Icons.smartphone_rounded, size: 14, color: marker),
+                            const SizedBox(width: 5),
+                            Flexible(
+                              child: Text(
+                                status,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: statusColor,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildCategoryTab(DuwuColors c, AppViewModel vm, String cat) {
+    final selected = vm.category == cat;
+    return GestureDetector(
+      onTap: () => vm.setCategory(cat),
+      behavior: HitTestBehavior.opaque,
+      child: Padding(
+        padding: const EdgeInsets.only(top: 4),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              cat,
+              style: TextStyle(
+                fontSize: 13.5,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                color: selected ? c.ink : c.inkTertiary,
+              ),
+            ),
+            const SizedBox(height: 9),
+            Container(
+              width: 16,
+              height: 2,
+              decoration: BoxDecoration(
+                color: selected ? c.ink : Colors.transparent,
+                borderRadius: BorderRadius.circular(1),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildEmptyState(
+    BuildContext context,
+    DuwuColors c,
+    AppViewModel vm,
+  ) {
+    final query = vm.searchQuery.trim();
+    final isTrueEmptyAll = vm.allItems.isEmpty &&
+        query.isEmpty &&
+        vm.category == '全部' &&
+        vm.scope == StatusScope.active;
+
+    if (isTrueEmptyAll) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(32, 20, 32, 116),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 320),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 52,
+                  height: 52,
+                  decoration: BoxDecoration(
+                    color: c.surfaceSubtle,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: c.hairline, width: 0.7),
+                  ),
+                  alignment: Alignment.center,
+                  child: Icon(
+                    Icons.layers_outlined,
+                    size: 24,
+                    color: c.inkSecondary,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Text(
+                  '万物有归处',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: -0.2,
+                    color: c.ink,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '记下价格和购入日期，看看每天花了多少钱。',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    height: 1.55,
+                    color: c.inkSecondary,
+                  ),
+                ),
+                const SizedBox(height: 20),
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: c.actionBg,
+                    foregroundColor: c.actionFg,
+                    elevation: 0,
+                    minimumSize: const Size(168, 48),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 24,
+                      vertical: 12,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                  onPressed: () => showAddItemSheet(context, vm),
+                  icon: const Icon(Icons.add_rounded, size: 19),
+                  label: const Text(
+                    '手动添加',
+                    style: TextStyle(
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  '点右下角 + 也可以拍照或导入链接',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 12, color: c.inkTertiary),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    final String title;
+    final String subtitle;
+    final String actionLabel;
+    final VoidCallback onAction;
+
+    if (query.isNotEmpty) {
+      title = '未找到「$query」';
+      subtitle = '试试换个名称、品牌或房间关键词，或清空搜索查看全部物品';
+      actionLabel = '清空搜索';
+      onAction = () {
+        _searchCtrl.clear();
+        vm.setSearchQuery('');
+        setState(() => _searching = false);
+      };
+    } else if (vm.category != '全部') {
+      final scopeNoun = vm.scope == StatusScope.idle
+          ? '闲置物品'
+          : (vm.scope == StatusScope.retired ? '已退役物品' : '物品');
+      title = '「${vm.category}」分类下暂无$scopeNoun';
+      subtitle = vm.allItems.isEmpty
+          ? '目前还没有记录任何物品，返回全部可开始记录'
+          : '试试切换到其他分类，或查看全部物品';
+      if (vm.scope != StatusScope.active) {
+        actionLabel = '重置筛选';
+        onAction = () {
+          vm.setCategory('全部');
+          vm.setScope(StatusScope.active);
+        };
+      } else {
+        actionLabel = '查看全部分类';
+        onAction = () => vm.setCategory('全部');
+      }
+    } else if (vm.scope == StatusScope.idle) {
+      title = '暂无闲置物品';
+      subtitle = '当前没有标记为闲置的物品';
+      actionLabel = '返回在役物品';
+      onAction = () => vm.setScope(StatusScope.active);
+    } else if (vm.scope == StatusScope.retired) {
+      title = '暂无已退役物品';
+      subtitle = '物品在详情页完成退役或转卖结算后会归档在这里';
+      actionLabel = '返回在役物品';
+      onAction = () => vm.setScope(StatusScope.active);
+    } else {
+      title = '当前没有在役物品';
+      subtitle = '已记录的 ${vm.retiredCount} 件物品均已退役';
+      actionLabel = '查看已退役';
+      onAction = () => vm.setScope(StatusScope.retired);
+    }
+
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(32, 20, 32, 116),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 320),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                title,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 15.5,
+                  fontWeight: FontWeight.w600,
+                  color: c.ink,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                subtitle,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 13,
+                  height: 1.5,
+                  color: c.inkSecondary,
+                ),
+              ),
+              const SizedBox(height: 16),
+              FilledButton.tonal(
+                style: FilledButton.styleFrom(
+                  backgroundColor: c.surfaceSubtle,
+                  foregroundColor: c.ink,
+                  elevation: 0,
+                  minimumSize: const Size(128, 42),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 18,
+                    vertical: 10,
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                onPressed: onAction,
+                child: Text(
+                  actionLabel,
+                  style: const TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -428,8 +818,8 @@ class _ItemsPageState extends State<ItemsPage> {
       children: [
         Expanded(
           child: Container(
-            height: 38,
-            padding: const EdgeInsets.symmetric(horizontal: 12),
+            constraints: const BoxConstraints(minHeight: 40),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
             decoration: BoxDecoration(
               color: c.surfaceSubtle,
               borderRadius: BorderRadius.circular(12),
@@ -573,11 +963,7 @@ class _ItemsPageState extends State<ItemsPage> {
                       TextButton(
                         onPressed: () {
                           Navigator.pop(ctx);
-                          Navigator.of(context).push(
-                            CupertinoPageRoute(
-                              builder: (_) => SettingsPage(vm: vm),
-                            ),
-                          );
+                          _openSettings(vm);
                         },
                         child: Text('自托管服务器与备份',
                             style: TextStyle(fontSize: 13.5, color: c.ink)),
@@ -602,6 +988,23 @@ class _ItemsPageState extends State<ItemsPage> {
       },
     );
   }
+}
+
+class _ServerStatusNotice {
+  const _ServerStatusNotice({
+    required this.chipLabel,
+    required this.bannerMessage,
+    required this.icon,
+    required this.replacesSyncStatus,
+  });
+
+  final String chipLabel;
+  final String bannerMessage;
+  final IconData icon;
+
+  /// When true, the top-right status links to settings instead of exposing an
+  /// unworkable sync retry or a misleading local-only label.
+  final bool replacesSyncStatus;
 }
 
 class _GridItemCard extends StatelessWidget {
@@ -636,6 +1039,7 @@ class _GridItemCard extends StatelessWidget {
               child: ProductPhotoStage(
                 imageUrl: item.imageUrl,
                 serverBaseUrl: vm.serverConfig.baseUrl,
+                category: item.category,
                 borderRadius: BorderRadius.circular(c.isDark ? 12 : 0),
               ),
             ),
@@ -650,7 +1054,7 @@ class _GridItemCard extends StatelessWidget {
                     Expanded(
                       child: Text(
                         item.name,
-                        maxLines: 1,
+                        maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontSize: 13.5,
@@ -673,27 +1077,36 @@ class _GridItemCard extends StatelessWidget {
                   ],
                 ),
                 const SizedBox(height: 4),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      '$days 天',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: c.inkTertiary,
-                        fontFeatures: const [FontFeature.tabularFigures()],
+                SizedBox(
+                  width: double.infinity,
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    spacing: 6,
+                    runSpacing: 2,
+                    children: [
+                      Text(
+                        '$days 天',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: c.inkTertiary,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
                       ),
-                    ),
-                    Text(
-                      '${formatMoney(daily, decimals: daily < 10 ? 2 : 1, privacy: vm.privacyMode)}/天',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w500,
-                        color: c.inkSecondary,
-                        fontFeatures: const [FontFeature.tabularFigures()],
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          '${formatMoney(daily, decimals: daily < 10 ? 2 : 1, privacy: vm.privacyMode)}/天',
+                          maxLines: 1,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                            color: c.inkSecondary,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ],
             ),
@@ -738,6 +1151,8 @@ class _ListItemRow extends StatelessWidget {
               child: ProductPhotoStage(
                 imageUrl: item.imageUrl,
                 serverBaseUrl: vm.serverConfig.baseUrl,
+                category: item.category,
+                compact: true,
                 borderRadius: BorderRadius.circular(12),
               ),
             ),

@@ -332,16 +332,22 @@ echo "CI 构建:  已通过 ${RUN_URL}"
 
 if [[ "$DO_RELEASE" == "true" ]]; then
   echo "核验 Release ${TARGET_BRANCH} 产物..."
-  RELEASE_JSON="$(gh release view "$TARGET_BRANCH" --json url,assets)"
-  RELEASE_URL="$(echo "$RELEASE_JSON" | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin).get("url",""))')"
-  ASSETS="$(echo "$RELEASE_JSON" | /usr/bin/python3 -c 'import json,sys; print("\n".join("  - " + a["name"] + f" ({a[\"size\"]/1024/1024:.1f} MB)" for a in json.load(sys.stdin).get("assets",[])))')"
-  if [[ -z "$ASSETS" ]]; then
-    echo "错误：Release ${TARGET_BRANCH} 缺少 APK 资产！" >&2
-    exit 1
-  fi
-  echo "Release:  ${RELEASE_URL}"
-  echo "APK 资产:"
-  echo "$ASSETS"
+  gh release view "$TARGET_BRANCH" --json url,assets | /usr/bin/python3 -c '
+import json, sys
+
+tag = sys.argv[1]
+release = json.load(sys.stdin)
+assets = release.get("assets") or []
+lines = []
+for variant in ("arm64-v8a", "android"):
+    name = "duwu-{}-{}.apk".format(tag, variant)
+    sizes = [a.get("size") for a in assets if a.get("name") == name]
+    if len(sizes) != 1 or type(sizes[0]) is not int or sizes[0] <= 0:
+        raise SystemExit("错误：请核对 {} 是否唯一且非空。".format(name))
+    lines.append("  - {} ({:.1f} MiB)".format(name, sizes[0] / 1024 / 1024))
+print("Release: ", release["url"])
+print("APK 资产:", *lines, sep="\n")
+' "$TARGET_BRANCH"
 fi
 
 if [[ "$SERVER_CHANGED" == "true" ]]; then

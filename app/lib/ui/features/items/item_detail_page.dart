@@ -1,23 +1,21 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../../../data/services/api_client.dart';
+import '../../../data/services/media_integrity.dart';
 import '../../../domain/models/item.dart';
+import '../../core/clipboard.dart';
 import '../../core/formatters.dart';
+import '../../core/sheet_resource_scope.dart';
 import '../../core/theme.dart';
 import '../../core/widgets.dart';
 import '../app_view_model.dart';
 import 'add_item_sheet.dart';
 
 class ItemDetailPage extends StatelessWidget {
-  const ItemDetailPage({
-    super.key,
-    required this.vm,
-    required this.itemId,
-  });
+  const ItemDetailPage({super.key, required this.vm, required this.itemId});
 
   final AppViewModel vm;
   final String itemId;
@@ -44,17 +42,17 @@ class ItemDetailPage extends StatelessWidget {
         final warrantyText = wl == 99999
             ? '终身质保'
             : wl == null
-                ? '无记录'
-                : wl > 0
-                    ? '${item.warrantyEnd}（剩 $wl 天）'
-                    : '已过保（${item.warrantyEnd}）';
+            ? '无记录'
+            : wl > 0
+            ? '${item.warrantyEnd}（剩 $wl 天）'
+            : '已过保（${item.warrantyEnd}）';
 
         final maintLeft = item.maintenanceDaysLeft();
         final maintText = maintLeft == null
             ? ''
             : maintLeft <= 0
-                ? '每 ${item.maintenanceDays} 天 · 已到期 ${-maintLeft} 天'
-                : '每 ${item.maintenanceDays} 天 · 剩 $maintLeft 天';
+            ? '每 ${item.maintenanceDays} 天 · 已到期 ${-maintLeft} 天'
+            : '每 ${item.maintenanceDays} 天 · 剩 $maintLeft 天';
 
         return Scaffold(
           backgroundColor: c.canvas,
@@ -87,16 +85,27 @@ class ItemDetailPage extends StatelessWidget {
             padding: const EdgeInsets.fromLTRB(20, 4, 20, 36),
             physics: const BouncingScrollPhysics(),
             children: [
-              // Studio Product Photo Stage
-              AspectRatio(
-                aspectRatio: 4 / 3,
-                child: ProductPhotoStage(
-                  imageUrl: item.imageUrl,
-                  serverBaseUrl: vm.serverConfig.baseUrl,
-                  fit: BoxFit.contain,
-                  borderRadius: BorderRadius.circular(22),
+              // Studio Product Photo Stage or Compact Category Fallback
+              if (ProductPhotoStage.hasPhotoSource(
+                item.imageUrl,
+                serverBaseUrl: vm.serverConfig.baseUrl,
+              ))
+                AspectRatio(
+                  aspectRatio: 4 / 3,
+                  child: ProductPhotoStage(
+                    imageUrl: item.imageUrl,
+                    serverBaseUrl: vm.serverConfig.baseUrl,
+                    category: item.category,
+                    fit: BoxFit.contain,
+                    borderRadius: BorderRadius.circular(22),
+                  ),
+                )
+              else
+                _CompactNoPhotoCard(
+                  category: item.category,
+                  onAddPhoto: () =>
+                      showAddItemSheet(context, vm, initialItem: item),
                 ),
-              ),
               const SizedBox(height: 20),
 
               // Quiet Brand / Category / Status
@@ -107,14 +116,20 @@ class ItemDetailPage extends StatelessWidget {
                     style: TextStyle(fontSize: 12.5, color: c.inkTertiary),
                   ),
                   if (item.status == ItemStatus.idle)
-                    Text(' · 闲置中',
-                        style: TextStyle(fontSize: 12.5, color: c.ochre))
+                    Text(
+                      ' · 闲置中',
+                      style: TextStyle(fontSize: 12.5, color: c.ochre),
+                    )
                   else if (item.status == ItemStatus.retired)
-                    Text(' · 已退役',
-                        style: TextStyle(fontSize: 12.5, color: c.inkSecondary)),
+                    Text(
+                      ' · 已退役',
+                      style: TextStyle(fontSize: 12.5, color: c.inkSecondary),
+                    ),
                   if (item.hidden)
-                    Text(' · 已隐藏',
-                        style: TextStyle(fontSize: 12.5, color: c.inkSecondary)),
+                    Text(
+                      ' · 已隐藏',
+                      style: TextStyle(fontSize: 12.5, color: c.inkSecondary),
+                    ),
                 ],
               ),
               const SizedBox(height: 4),
@@ -142,7 +157,11 @@ class ItemDetailPage extends StatelessWidget {
                     _metricCol(
                       c,
                       '日均成本',
-                      formatMoney(daily, decimals: daily < 10 ? 2 : 1, privacy: vm.privacyMode),
+                      formatMoney(
+                        daily,
+                        decimals: daily < 10 ? 2 : 1,
+                        privacy: vm.privacyMode,
+                      ),
                     ),
                     _vLine(c),
                     _metricCol(
@@ -160,11 +179,18 @@ class ItemDetailPage extends StatelessWidget {
                 const SizedBox(height: 16),
                 HairlineCard(
                   radius: 16,
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 12,
+                  ),
                   onTap: () => _openResaleCopySheet(context, item),
                   child: Row(
                     children: [
-                      Icon(Icons.auto_awesome_outlined, size: 18, color: c.ochre),
+                      Icon(
+                        Icons.auto_awesome_outlined,
+                        size: 18,
+                        color: c.ochre,
+                      ),
                       const SizedBox(width: 10),
                       Expanded(
                         child: Column(
@@ -181,12 +207,19 @@ class ItemDetailPage extends StatelessWidget {
                             const SizedBox(height: 2),
                             Text(
                               'AI 一键生成闲鱼 / 转转出物文案与建议回血价',
-                              style: TextStyle(fontSize: 12, color: c.inkTertiary),
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: c.inkTertiary,
+                              ),
                             ),
                           ],
                         ),
                       ),
-                      Icon(Icons.chevron_right_rounded, size: 18, color: c.inkTertiary),
+                      Icon(
+                        Icons.chevron_right_rounded,
+                        size: 18,
+                        color: c.inkTertiary,
+                      ),
                     ],
                   ),
                 ),
@@ -198,10 +231,14 @@ class ItemDetailPage extends StatelessWidget {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text('日均折旧曲线',
-                      style: TextStyle(fontSize: 12.5, color: c.inkTertiary)),
-                  Text('按持有天数自动摊薄',
-                      style: TextStyle(fontSize: 12, color: c.inkTertiary)),
+                  Text(
+                    '日均折旧曲线',
+                    style: TextStyle(fontSize: 12.5, color: c.inkTertiary),
+                  ),
+                  Text(
+                    '按持有天数自动摊薄',
+                    style: TextStyle(fontSize: 12, color: c.inkTertiary),
+                  ),
                 ],
               ),
               const SizedBox(height: 8),
@@ -212,26 +249,35 @@ class ItemDetailPage extends StatelessWidget {
                   children: [
                     CostSparkline(netCost: item.netCost, heldDays: days),
                     const SizedBox(height: 6),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          item.purchaseDate,
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: c.inkTertiary,
-                            fontFeatures: const [FontFeature.tabularFigures()],
+                    SizedBox(
+                      width: double.infinity,
+                      child: Wrap(
+                        alignment: WrapAlignment.spaceBetween,
+                        spacing: 8,
+                        runSpacing: 4,
+                        children: [
+                          Text(
+                            item.purchaseDate,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: c.inkTertiary,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
                           ),
-                        ),
-                        Text(
-                          '当前 ${formatMoney(daily, decimals: 2, privacy: vm.privacyMode)}/天',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: c.inkTertiary,
-                            fontFeatures: const [FontFeature.tabularFigures()],
+                          Text(
+                            '当前 ${formatMoney(daily, decimals: 2, privacy: vm.privacyMode)}/天',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: c.inkTertiary,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ],
                 ),
@@ -257,9 +303,14 @@ class ItemDetailPage extends StatelessWidget {
                     SpecRow(
                       label: '附加费用',
                       value: item.extrasTotal > 0
-                          ? formatMoney(item.extrasTotal, privacy: vm.privacyMode)
+                          ? formatMoney(
+                              item.extrasTotal,
+                              privacy: vm.privacyMode,
+                            )
                           : '无',
-                      actionLabel: item.status != ItemStatus.retired ? '追加' : null,
+                      actionLabel: item.status != ItemStatus.retired
+                          ? '追加'
+                          : null,
                       onTap: item.status != ItemStatus.retired
                           ? () => _openAddExtraSheet(context, item)
                           : null,
@@ -274,23 +325,38 @@ class ItemDetailPage extends StatelessWidget {
                     SpecRow(
                       label: '保修期限',
                       value: warrantyText,
-                      valueColor: (wl != null && wl > 0 && wl <= 45) ? c.ochre : null,
+                      valueColor: (wl != null && wl > 0 && wl <= 45)
+                          ? c.ochre
+                          : null,
                     ),
-                    if (item.maintenanceDays > 0 && item.status != ItemStatus.retired)
+                    if (item.maintenanceDays > 0 &&
+                        item.status != ItemStatus.retired)
                       SpecRow(
                         label: '保养 / 耗材',
                         value: maintText,
                         valueColor: item.isMaintenanceDue() ? c.ochre : null,
                         actionLabel: '打卡',
                         onTap: () async {
-                          await vm.markMaintained(item.id);
-                          if (context.mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text('已记录今日保养 / 换新打卡'),
-                                duration: Duration(seconds: 1),
-                              ),
-                            );
+                          try {
+                            await vm.markMaintained(item.id);
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text('已记录今日保养 / 换新打卡'),
+                                  duration: Duration(seconds: 1),
+                                ),
+                              );
+                            }
+                          } catch (e) {
+                            if (context.mounted) {
+                              _showErrorSnackBar(
+                                context,
+                                formatItemSaveError(
+                                  e,
+                                  fallback: '保养打卡保存失败，请稍后重试',
+                                ),
+                              );
+                            }
                           }
                         },
                       ),
@@ -300,17 +366,19 @@ class ItemDetailPage extends StatelessWidget {
                     ),
                     SpecRow(
                       label: '序列号',
-                      value: item.serialNumber.isEmpty ? '—' : item.serialNumber,
+                      value: item.serialNumber.isEmpty
+                          ? '—'
+                          : item.serialNumber,
                       onTap: item.serialNumber.isEmpty
                           ? null
-                          : () {
-                              Clipboard.setData(
-                                  ClipboardData(text: item.serialNumber));
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text('已复制序列号'),
-                                  duration: Duration(seconds: 1),
-                                ),
+                          : () async {
+                              await copyTextWithFeedback(
+                                context,
+                                text: item.serialNumber,
+                                successMessage: '已复制序列号',
+                                failureMessage: '未能复制序列号，请重试',
+                                successDuration: const Duration(seconds: 1),
+                                sensitive: true,
                               );
                             },
                     ),
@@ -323,10 +391,14 @@ class ItemDetailPage extends StatelessWidget {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text('附加支出明细',
-                        style: TextStyle(fontSize: 12.5, color: c.inkTertiary)),
-                    Text('点击条目可编辑或删除',
-                        style: TextStyle(fontSize: 11.5, color: c.inkTertiary)),
+                    Text(
+                      '附加支出明细',
+                      style: TextStyle(fontSize: 12.5, color: c.inkTertiary),
+                    ),
+                    Text(
+                      '点击条目可编辑或删除',
+                      style: TextStyle(fontSize: 11.5, color: c.inkTertiary),
+                    ),
                   ],
                 ),
                 const SizedBox(height: 8),
@@ -342,7 +414,11 @@ class ItemDetailPage extends StatelessWidget {
                           value:
                               '+${formatMoney(item.extras[i].amount, privacy: vm.privacyMode)}',
                           showDivider: i > 0,
-                          onTap: () => _openEditExtraSheet(context, item, item.extras[i]),
+                          onTap: () => _openEditExtraSheet(
+                            context,
+                            item,
+                            item.extras[i],
+                          ),
                         ),
                     ],
                   ),
@@ -354,8 +430,10 @@ class ItemDetailPage extends StatelessWidget {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text('凭证与发票（${item.receiptUrls.length}）',
-                      style: TextStyle(fontSize: 12.5, color: c.inkTertiary)),
+                  Text(
+                    '凭证与发票（${item.receiptUrls.length}）',
+                    style: TextStyle(fontSize: 12.5, color: c.inkTertiary),
+                  ),
                   GestureDetector(
                     onTap: () => _pickAndAddReceipt(context, item),
                     child: Text(
@@ -373,16 +451,26 @@ class ItemDetailPage extends StatelessWidget {
               if (item.receiptUrls.isEmpty)
                 HairlineCard(
                   radius: 16,
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 14,
+                  ),
                   onTap: () => _pickAndAddReceipt(context, item),
                   child: Row(
                     children: [
-                      Icon(Icons.receipt_long_outlined, size: 18, color: c.inkTertiary),
+                      Icon(
+                        Icons.receipt_long_outlined,
+                        size: 18,
+                        color: c.inkTertiary,
+                      ),
                       const SizedBox(width: 10),
                       Expanded(
                         child: Text(
                           '可存放电子发票、订单截图、保修卡或序列号铭牌照',
-                          style: TextStyle(fontSize: 12.5, color: c.inkTertiary),
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: c.inkTertiary,
+                          ),
                         ),
                       ),
                     ],
@@ -410,11 +498,19 @@ class ItemDetailPage extends StatelessWidget {
                             child: Column(
                               mainAxisAlignment: MainAxisAlignment.center,
                               children: [
-                                Icon(Icons.add_photo_alternate_outlined,
-                                    size: 22, color: c.inkTertiary),
+                                Icon(
+                                  Icons.add_photo_alternate_outlined,
+                                  size: 22,
+                                  color: c.inkTertiary,
+                                ),
                                 const SizedBox(height: 4),
-                                Text('添加',
-                                    style: TextStyle(fontSize: 11, color: c.inkTertiary)),
+                                Text(
+                                  '添加',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: c.inkTertiary,
+                                  ),
+                                ),
                               ],
                             ),
                           ),
@@ -440,8 +536,10 @@ class ItemDetailPage extends StatelessWidget {
 
               if (item.note.isNotEmpty) ...[
                 const SizedBox(height: 20),
-                Text('物志随笔',
-                    style: TextStyle(fontSize: 12.5, color: c.inkTertiary)),
+                Text(
+                  '物志随笔',
+                  style: TextStyle(fontSize: 12.5, color: c.inkTertiary),
+                ),
                 const SizedBox(height: 6),
                 Text(
                   item.note,
@@ -461,34 +559,45 @@ class ItemDetailPage extends StatelessWidget {
                     padding: const EdgeInsets.fromLTRB(20, 10, 20, 12),
                     decoration: BoxDecoration(
                       color: c.canvas,
-                      border: Border(top: BorderSide(color: c.hairline, width: 0.6)),
+                      border: Border(
+                        top: BorderSide(color: c.hairline, width: 0.6),
+                      ),
                     ),
                     child: Row(
                       children: [
                         Expanded(
-                          child: SizedBox(
-                            height: 46,
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(minHeight: 46),
                             child: FilledButton.tonal(
                               style: FilledButton.styleFrom(
                                 backgroundColor: c.surfaceSubtle,
                                 foregroundColor: c.ink,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 12,
+                                ),
                                 shape: RoundedRectangleBorder(
                                   borderRadius: BorderRadius.circular(13),
                                 ),
                               ),
-                              onPressed: () => _openAddExtraSheet(context, item),
+                              onPressed: () =>
+                                  _openAddExtraSheet(context, item),
                               child: const Text('追加配件 / 维修'),
                             ),
                           ),
                         ),
                         const SizedBox(width: 10),
                         Expanded(
-                          child: SizedBox(
-                            height: 46,
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(minHeight: 46),
                             child: FilledButton(
                               style: FilledButton.styleFrom(
                                 backgroundColor: c.actionBg,
                                 foregroundColor: c.actionFg,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 12,
+                                ),
                                 shape: RoundedRectangleBorder(
                                   borderRadius: BorderRadius.circular(13),
                                 ),
@@ -504,6 +613,55 @@ class ItemDetailPage extends StatelessWidget {
                 ),
         );
       },
+    );
+  }
+
+  void _showErrorSnackBar(BuildContext context, String message) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Widget _sheetErrorBanner(DuwuColors c, String message) {
+    return _sheetFeedbackBanner(c, message, isSuccess: false);
+  }
+
+  Widget _sheetFeedbackBanner(
+    DuwuColors c,
+    String message, {
+    required bool isSuccess,
+  }) {
+    final accent = isSuccess ? c.sage : c.crimson;
+    final icon = isSuccess
+        ? Icons.check_circle_outline_rounded
+        : Icons.error_outline_rounded;
+    return Semantics(
+      liveRegion: true,
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+        decoration: BoxDecoration(
+          color: accent.withValues(alpha: c.isDark ? 0.16 : 0.08),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: accent.withValues(alpha: c.isDark ? 0.38 : 0.28),
+            width: 0.8,
+          ),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Icon(icon, size: 16, color: accent),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                message,
+                style: TextStyle(fontSize: 12.5, height: 1.35, color: c.ink),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -540,46 +698,96 @@ class ItemDetailPage extends StatelessWidget {
         ),
       ),
     );
-    if (source == null) return;
-    final picker = ImagePicker();
-    final picked = await picker.pickImage(
-      source: source,
-      maxWidth: 1800,
-      imageQuality: 88,
-    );
-    if (picked == null) return;
-    await vm.addReceiptPhoto(item.id, File(picked.path));
+    if (source == null || !context.mounted) return;
+    XFile? picked;
+    try {
+      final picker = ImagePicker();
+      picked = await picker.pickImage(
+        source: source,
+        maxWidth: 1800,
+        imageQuality: 88,
+      );
+    } catch (e) {
+      if (context.mounted) {
+        _showErrorSnackBar(
+          context,
+          formatItemSaveError(e, fallback: '未能打开相册或相机，请检查权限后重试'),
+        );
+      }
+      return;
+    }
+    if (picked == null || !context.mounted) return;
+    final beforeCount =
+        vm.findItemById(item.id)?.receiptUrls.length ?? item.receiptUrls.length;
+    try {
+      final file = File(picked.path);
+      await inspectLocalImage(file);
+      await vm.addReceiptPhoto(item.id, file);
+      if (!context.mounted) return;
+      final afterCount = vm.findItemById(item.id)?.receiptUrls.length;
+      if (afterCount != null && afterCount <= beforeCount) {
+        _showErrorSnackBar(context, '未能添加凭证，请检查图片或存储空间后重试');
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('已添加凭证'), duration: Duration(seconds: 1)),
+      );
+    } catch (e) {
+      if (context.mounted) {
+        _showErrorSnackBar(
+          context,
+          formatItemSaveError(e, fallback: '添加凭证失败，请重新选择图片或稍后重试'),
+        );
+      }
+    }
   }
 
   void _openReceiptViewer(BuildContext context, AssetItem item, String url) {
+    var deleting = false;
     showDialog<void>(
       context: context,
       barrierColor: Colors.black87,
-      builder: (ctx) => Scaffold(
-        backgroundColor: Colors.black,
-        appBar: AppBar(
-          backgroundColor: Colors.black,
-          foregroundColor: Colors.white,
-          title: const Text('凭证预览', style: TextStyle(fontSize: 15)),
-          actions: [
-            IconButton(
-              icon: const Icon(Icons.delete_outline_rounded),
-              tooltip: '删除此凭证',
-              onPressed: () async {
-                Navigator.pop(ctx);
-                await vm.removeReceiptPhoto(item.id, url);
-              },
+      builder: (_) => ScaffoldMessenger(
+        child: StatefulBuilder(
+          builder: (ctx, setDialogState) => Scaffold(
+            backgroundColor: Colors.black,
+            appBar: AppBar(
+              backgroundColor: Colors.black,
+              foregroundColor: Colors.white,
+              title: const Text('凭证预览', style: TextStyle(fontSize: 15)),
+              actions: [
+                IconButton(
+                  icon: const Icon(Icons.delete_outline_rounded),
+                  tooltip: '删除此凭证',
+                  onPressed: deleting
+                      ? null
+                      : () async {
+                          setDialogState(() => deleting = true);
+                          try {
+                            await vm.removeReceiptPhoto(item.id, url);
+                            if (ctx.mounted) Navigator.pop(ctx);
+                          } catch (e) {
+                            if (!ctx.mounted) return;
+                            setDialogState(() => deleting = false);
+                            _showErrorSnackBar(
+                              ctx,
+                              formatItemSaveError(e, fallback: '删除凭证失败，请稍后重试'),
+                            );
+                          }
+                        },
+                ),
+              ],
             ),
-          ],
-        ),
-        body: Center(
-          child: InteractiveViewer(
-            minScale: 0.8,
-            maxScale: 4.0,
-            child: ProductPhotoStage(
-              imageUrl: url,
-              serverBaseUrl: vm.serverConfig.baseUrl,
-              fit: BoxFit.contain,
+            body: Center(
+              child: InteractiveViewer(
+                minScale: 0.8,
+                maxScale: 4.0,
+                child: ProductPhotoStage(
+                  imageUrl: url,
+                  serverBaseUrl: vm.serverConfig.baseUrl,
+                  fit: BoxFit.contain,
+                ),
+              ),
             ),
           ),
         ),
@@ -592,15 +800,19 @@ class ItemDetailPage extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(label, style: TextStyle(fontSize: 12, color: c.inkTertiary)),
+          Text(label, style: TextStyle(fontSize: 12, color: c.inkSecondary)),
           const SizedBox(height: 4),
-          Text(
-            value,
-            style: TextStyle(
-              fontSize: 18,
-              fontWeight: FontWeight.w600,
-              color: c.ink,
-              fontFeatures: const [FontFeature.tabularFigures()],
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              value,
+              style: TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.w600,
+                color: c.ink,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
             ),
           ),
         ],
@@ -609,11 +821,11 @@ class ItemDetailPage extends StatelessWidget {
   }
 
   Widget _vLine(DuwuColors c) => Container(
-        width: 0.6,
-        height: 36,
-        margin: const EdgeInsets.only(right: 16),
-        color: c.hairline,
-      );
+    width: 0.6,
+    height: 36,
+    margin: const EdgeInsets.only(right: 16),
+    color: c.hairline,
+  );
 
   void _openMenuSheet(BuildContext context, AssetItem item) {
     final c = context.g;
@@ -642,7 +854,11 @@ class ItemDetailPage extends StatelessWidget {
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('AI 生成闲鱼 / 转转出物文案'),
-                trailing: Icon(Icons.auto_awesome_outlined, size: 18, color: c.ochre),
+                trailing: Icon(
+                  Icons.auto_awesome_outlined,
+                  size: 18,
+                  color: c.ochre,
+                ),
                 onTap: () {
                   Navigator.pop(ctx);
                   _openResaleCopySheet(context, item);
@@ -652,19 +868,39 @@ class ItemDetailPage extends StatelessWidget {
               if (item.status != ItemStatus.retired) ...[
                 ListTile(
                   contentPadding: EdgeInsets.zero,
-                  title: Text(item.status == ItemStatus.idle ? '恢复为服役中' : '标记为闲置'),
-                  onTap: () {
-                    vm.toggleIdle(item.id);
+                  title: Text(
+                    item.status == ItemStatus.idle ? '恢复为服役中' : '标记为闲置',
+                  ),
+                  onTap: () async {
                     Navigator.pop(ctx);
+                    try {
+                      await vm.toggleIdle(item.id);
+                    } catch (e) {
+                      if (context.mounted) {
+                        _showErrorSnackBar(
+                          context,
+                          formatItemSaveError(e, fallback: '更新物品状态失败，请稍后重试'),
+                        );
+                      }
+                    }
                   },
                 ),
               ] else ...[
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('恢复为在役物品'),
-                  onTap: () {
-                    vm.restoreItem(item.id);
+                  onTap: () async {
                     Navigator.pop(ctx);
+                    try {
+                      await vm.restoreItem(item.id);
+                    } catch (e) {
+                      if (context.mounted) {
+                        _showErrorSnackBar(
+                          context,
+                          formatItemSaveError(e, fallback: '恢复物品状态失败，请稍后重试'),
+                        );
+                      }
+                    }
                   },
                 ),
               ],
@@ -682,18 +918,25 @@ class ItemDetailPage extends StatelessWidget {
                 onTap: () async {
                   final wasHidden = item.hidden;
                   Navigator.pop(ctx);
-                  await vm.toggleHidden(item.id);
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(
-                          wasHidden
-                              ? '已恢复至主页显示'
-                              : '已移入隐藏物件，长按首页「渡物」标题可查看',
+                  try {
+                    await vm.toggleHidden(item.id);
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            wasHidden ? '已恢复至主页显示' : '已移入隐藏物件，长按首页「渡物」标题可查看',
+                          ),
                         ),
-                      ),
-                    );
-                    Navigator.pop(context);
+                      );
+                      Navigator.pop(context);
+                    }
+                  } catch (e) {
+                    if (context.mounted) {
+                      _showErrorSnackBar(
+                        context,
+                        formatItemSaveError(e, fallback: '更新隐藏状态失败，请稍后重试'),
+                      );
+                    }
                   }
                 },
               ),
@@ -703,8 +946,17 @@ class ItemDetailPage extends StatelessWidget {
                 title: Text('删除这条记录', style: TextStyle(color: c.crimson)),
                 onTap: () async {
                   Navigator.pop(ctx);
-                  await vm.deleteItem(item.id);
-                  if (context.mounted) Navigator.pop(context);
+                  try {
+                    await vm.deleteItem(item.id);
+                    if (context.mounted) Navigator.pop(context);
+                  } catch (e) {
+                    if (context.mounted) {
+                      _showErrorSnackBar(
+                        context,
+                        formatItemSaveError(e, fallback: '删除物品失败，请稍后重试'),
+                      );
+                    }
+                  }
                 },
               ),
             ],
@@ -719,22 +971,49 @@ class ItemDetailPage extends StatelessWidget {
     String platform = '闲鱼';
     String condition = '95新，功能完好';
     bool loading = false;
+    bool copying = false;
+    bool staleNotice = false;
     ResaleCopyResult? result;
     String? errorMsg;
+    String? copyFeedbackMsg;
+    bool copyFeedbackSuccess = false;
 
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: c.surface,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
       ),
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModalState) {
+          final busy = loading || copying;
+
+          // Clear stale results on real option changes so old copy/price cannot be reused.
+          void selectOption({String? nextPlatform, String? nextCondition}) {
+            if (loading || copying) return;
+            final changed =
+                (nextPlatform != null && nextPlatform != platform) ||
+                (nextCondition != null && nextCondition != condition);
+            if (!changed) return;
+            setModalState(() {
+              if (nextPlatform != null) platform = nextPlatform;
+              if (nextCondition != null) condition = nextCondition;
+              if (result != null) staleNotice = true;
+              result = null;
+              errorMsg = null;
+              copyFeedbackMsg = null;
+            });
+          }
+
           Future<void> generate() async {
+            if (loading || copying) return;
             setModalState(() {
               loading = true;
               errorMsg = null;
+              copyFeedbackMsg = null;
+              staleNotice = false;
             });
             try {
               final r = await vm.generateResaleCopy(
@@ -742,17 +1021,286 @@ class ItemDetailPage extends StatelessWidget {
                 platform: platform,
                 condition: condition,
               );
+              if (!ctx.mounted) return;
               setModalState(() {
                 result = r;
                 loading = false;
               });
             } catch (e) {
+              if (!ctx.mounted) return;
               setModalState(() {
-                errorMsg = e.toString();
+                errorMsg = isMissingAiKeyError(e)
+                    ? '请先在设置中填入 Gemini API Key'
+                    : formatItemSaveError(e, fallback: '生成出物文案失败，请稍后重试');
                 loading = false;
               });
             }
           }
+
+          // Renders clipboard feedback pinned below the sheet handle so it
+          // stays visible above the modal and Android's bottom clipboard overlay.
+          Future<void> copyResaleText() async {
+            final current = result;
+            if (current == null || copying || loading) return;
+            setModalState(() {
+              copying = true;
+              copyFeedbackMsg = null;
+            });
+            final ok = await copyTextToClipboard(
+              text: '${current.title}\n\n${current.body}',
+              sensitive: true,
+            );
+            if (!ctx.mounted) return;
+            setModalState(() {
+              copying = false;
+              copyFeedbackSuccess = ok;
+              copyFeedbackMsg = ok ? '已复制标题与正文到剪贴板' : '未能复制出物文案，请重试';
+            });
+          }
+
+          void retireAtSuggestedPrice() {
+            // A selection change can invalidate the old callback before the next frame.
+            final current = result;
+            if (!ctx.mounted ||
+                current == null ||
+                loading ||
+                copying ||
+                ModalRoute.of(ctx)?.isCurrent != true) {
+              return;
+            }
+            final mid = ((current.suggestedMin + current.suggestedMax) / 2)
+                .roundToDouble();
+            Navigator.pop(ctx);
+            _openRetireSheet(context, item, initialRecovered: mid);
+          }
+
+          final scrollableBody = SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  'AI 二手出物文案 · ${item.name}',
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
+                    color: c.ink,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '结合购入日期、渠道、附加配件与成色，生成真诚好卖的个人闲置文案',
+                  style: TextStyle(fontSize: 12, color: c.inkTertiary),
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  '发布平台',
+                  style: TextStyle(fontSize: 12, color: c.inkTertiary),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  children: ['闲鱼', '转转', '朋友圈']
+                      .map(
+                        (p) => ChoiceChip(
+                          label: Text(p),
+                          selected: platform == p,
+                          onSelected: busy
+                              ? null
+                              : (_) => selectOption(nextPlatform: p),
+                        ),
+                      )
+                      .toList(),
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  '物品成色',
+                  style: TextStyle(fontSize: 12, color: c.inkTertiary),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  children: ['99新，几乎未用', '95新，功能完好', '轻微使用痕迹', '箱说全，正常使用']
+                      .map(
+                        (cond) => ChoiceChip(
+                          label: Text(cond),
+                          selected: condition == cond,
+                          onSelected: busy
+                              ? null
+                              : (_) => selectOption(nextCondition: cond),
+                        ),
+                      )
+                      .toList(),
+                ),
+                const SizedBox(height: 14),
+                SizedBox(
+                  height: 44,
+                  child: FilledButton(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: c.actionBg,
+                      foregroundColor: c.actionFg,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    onPressed: busy ? null : generate,
+                    child: Text(
+                      loading
+                          ? 'AI 正在结合行情撰写...'
+                          : (result == null ? '生成出物文案与估价' : '重新生成'),
+                    ),
+                  ),
+                ),
+                if (errorMsg != null) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    errorMsg!,
+                    style: TextStyle(fontSize: 12.5, color: c.crimson),
+                  ),
+                ] else if (staleNotice) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    '平台或成色已变更，请重新生成文案与估价',
+                    style: TextStyle(fontSize: 12.5, color: c.inkSecondary),
+                  ),
+                ],
+                if (result != null) ...[
+                  const SizedBox(height: 16),
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: c.surfaceSubtle,
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              '建议回血区间',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: c.inkTertiary,
+                              ),
+                            ),
+                            Text(
+                              '${formatMoney(result!.suggestedMin)} ~ ${formatMoney(result!.suggestedMax)}',
+                              style: TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w600,
+                                color: c.sage,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                        if (result!.suggestedReason.isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            result!.suggestedReason,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: c.inkSecondary,
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 12),
+                        SelectableText(
+                          result!.title,
+                          style: TextStyle(
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w600,
+                            color: c.ink,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        SelectableText(
+                          result!.body,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            height: 1.55,
+                            color: c.inkSecondary,
+                          ),
+                        ),
+                        if (result!.highlights.isNotEmpty) ...[
+                          const SizedBox(height: 10),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: result!.highlights
+                                .map(
+                                  (h) => Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 3,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: c.surface,
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: Text(
+                                      '# $h',
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        color: c.inkSecondary,
+                                      ),
+                                    ),
+                                  ),
+                                )
+                                .toList(),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: SizedBox(
+                          height: 42,
+                          child: FilledButton.tonal(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: c.surfaceSubtle,
+                              foregroundColor: c.ink,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                            ),
+                            onPressed: busy ? null : copyResaleText,
+                            child: const Text('复制全部文案'),
+                          ),
+                        ),
+                      ),
+                      if (item.status != ItemStatus.retired) ...[
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: SizedBox(
+                            height: 42,
+                            child: FilledButton(
+                              style: FilledButton.styleFrom(
+                                backgroundColor: c.actionBg,
+                                foregroundColor: c.actionFg,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                              ),
+                              onPressed: busy ? null : retireAtSuggestedPrice,
+                              child: const Text('按建议价退役'),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          );
 
           return SafeArea(
             child: Padding(
@@ -762,214 +1310,21 @@ class ItemDetailPage extends StatelessWidget {
                 20,
                 MediaQuery.of(ctx).viewInsets.bottom + 20,
               ),
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    const SheetHandle(),
-                    Text(
-                      'AI 二手出物文案 · ${item.name}',
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                        color: c.ink,
-                      ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const SheetHandle(),
+                  if (copyFeedbackMsg != null) ...[
+                    _sheetFeedbackBanner(
+                      c,
+                      copyFeedbackMsg!,
+                      isSuccess: copyFeedbackSuccess,
                     ),
-                    const SizedBox(height: 4),
-                    Text(
-                      '结合购入日期、渠道、附加配件与成色，生成真诚好卖的个人闲置文案',
-                      style: TextStyle(fontSize: 12, color: c.inkTertiary),
-                    ),
-                    const SizedBox(height: 14),
-                    Text('发布平台', style: TextStyle(fontSize: 12, color: c.inkTertiary)),
-                    const SizedBox(height: 6),
-                    Wrap(
-                      spacing: 8,
-                      children: ['闲鱼', '转转', '朋友圈']
-                          .map((p) => ChoiceChip(
-                                label: Text(p),
-                                selected: platform == p,
-                                onSelected: (_) => setModalState(() => platform = p),
-                              ))
-                          .toList(),
-                    ),
-                    const SizedBox(height: 10),
-                    Text('物品成色', style: TextStyle(fontSize: 12, color: c.inkTertiary)),
-                    const SizedBox(height: 6),
-                    Wrap(
-                      spacing: 8,
-                      children: [
-                        '99新，几乎未用',
-                        '95新，功能完好',
-                        '轻微使用痕迹',
-                        '箱说全，正常使用',
-                      ]
-                          .map((cond) => ChoiceChip(
-                                label: Text(cond),
-                                selected: condition == cond,
-                                onSelected: (_) => setModalState(() => condition = cond),
-                              ))
-                          .toList(),
-                    ),
-                    const SizedBox(height: 14),
-                    SizedBox(
-                      height: 44,
-                      child: FilledButton(
-                        style: FilledButton.styleFrom(
-                          backgroundColor: c.actionBg,
-                          foregroundColor: c.actionFg,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                        ),
-                        onPressed: loading ? null : generate,
-                        child: Text(
-                          loading
-                              ? 'AI 正在结合行情撰写...'
-                              : (result == null ? '生成出物文案与估价' : '重新生成'),
-                        ),
-                      ),
-                    ),
-                    if (errorMsg != null) ...[
-                      const SizedBox(height: 10),
-                      Text(errorMsg!, style: TextStyle(fontSize: 12.5, color: c.crimson)),
-                    ],
-                    if (result != null) ...[
-                      const SizedBox(height: 16),
-                      Container(
-                        padding: const EdgeInsets.all(14),
-                        decoration: BoxDecoration(
-                          color: c.surfaceSubtle,
-                          borderRadius: BorderRadius.circular(16),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: [
-                                Text('建议回血区间',
-                                    style: TextStyle(fontSize: 12, color: c.inkTertiary)),
-                                Text(
-                                  '${formatMoney(result!.suggestedMin)} ~ ${formatMoney(result!.suggestedMax)}',
-                                  style: TextStyle(
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.w600,
-                                    color: c.sage,
-                                    fontFeatures: const [FontFeature.tabularFigures()],
-                                  ),
-                                ),
-                              ],
-                            ),
-                            if (result!.suggestedReason.isNotEmpty) ...[
-                              const SizedBox(height: 4),
-                              Text(
-                                result!.suggestedReason,
-                                style: TextStyle(fontSize: 12, color: c.inkSecondary),
-                              ),
-                            ],
-                            const SizedBox(height: 12),
-                            SelectableText(
-                              result!.title,
-                              style: TextStyle(
-                                fontSize: 14.5,
-                                fontWeight: FontWeight.w600,
-                                color: c.ink,
-                              ),
-                            ),
-                            const SizedBox(height: 8),
-                            SelectableText(
-                              result!.body,
-                              style: TextStyle(
-                                fontSize: 13.5,
-                                height: 1.55,
-                                color: c.inkSecondary,
-                              ),
-                            ),
-                            if (result!.highlights.isNotEmpty) ...[
-                              const SizedBox(height: 10),
-                              Wrap(
-                                spacing: 6,
-                                runSpacing: 6,
-                                children: result!.highlights
-                                    .map((h) => Container(
-                                          padding: const EdgeInsets.symmetric(
-                                              horizontal: 8, vertical: 3),
-                                          decoration: BoxDecoration(
-                                            color: c.surface,
-                                            borderRadius: BorderRadius.circular(8),
-                                          ),
-                                          child: Text('# $h',
-                                              style: TextStyle(
-                                                  fontSize: 11.5, color: c.inkSecondary)),
-                                        ))
-                                    .toList(),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: SizedBox(
-                              height: 42,
-                              child: FilledButton.tonal(
-                                style: FilledButton.styleFrom(
-                                  backgroundColor: c.surfaceSubtle,
-                                  foregroundColor: c.ink,
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(12),
-                                  ),
-                                ),
-                                onPressed: () {
-                                  final full = '${result!.title}\n\n${result!.body}';
-                                  Clipboard.setData(ClipboardData(text: full));
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    const SnackBar(content: Text('已复制标题与正文到剪贴板')),
-                                  );
-                                },
-                                child: const Text('复制全部文案'),
-                              ),
-                            ),
-                          ),
-                          if (item.status != ItemStatus.retired) ...[
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: SizedBox(
-                                height: 42,
-                                child: FilledButton(
-                                  style: FilledButton.styleFrom(
-                                    backgroundColor: c.actionBg,
-                                    foregroundColor: c.actionFg,
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(12),
-                                    ),
-                                  ),
-                                  onPressed: () {
-                                    final mid = ((result!.suggestedMin +
-                                                result!.suggestedMax) /
-                                            2)
-                                        .roundToDouble();
-                                    Navigator.pop(ctx);
-                                    _openRetireSheet(
-                                      context,
-                                      item,
-                                      initialRecovered: mid,
-                                    );
-                                  },
-                                  child: const Text('按建议价退役'),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ],
+                    const SizedBox(height: 12),
                   ],
-                ),
+                  Flexible(fit: FlexFit.loose, child: scrollableBody),
+                ],
               ),
             ),
           );
@@ -982,6 +1337,12 @@ class ItemDetailPage extends StatelessWidget {
     final c = context.g;
     final nameCtrl = TextEditingController();
     final amtCtrl = TextEditingController();
+    final nameFocus = FocusNode();
+    final amtFocus = FocusNode();
+    String? nameError;
+    String? amtError;
+    String? saveError;
+    var saving = false;
 
     showModalBottomSheet<void>(
       context: context,
@@ -990,79 +1351,187 @@ class ItemDetailPage extends StatelessWidget {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
-      builder: (ctx) => Padding(
-        padding: EdgeInsets.fromLTRB(
-          20,
-          0,
-          20,
-          MediaQuery.of(ctx).viewInsets.bottom + 20,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const SheetHandle(),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                TextButton(
-                  onPressed: () => Navigator.pop(ctx),
-                  child: Text('取消', style: TextStyle(color: c.inkSecondary)),
-                ),
-                const Text('追加费用', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w500)),
-                TextButton(
-                  onPressed: () {
-                    final name = nameCtrl.text.trim();
-                    final amt = double.tryParse(amtCtrl.text.trim()) ?? 0;
-                    if (name.isEmpty || amt <= 0) return;
-                    vm.addExtra(item.id, name, amt);
-                    Navigator.pop(ctx);
-                  },
-                  child: Text('保存', style: TextStyle(fontWeight: FontWeight.w600, color: c.ink)),
-                ),
-              ],
+      builder: (ctx) => SheetResourceScope(
+        disposables: [nameCtrl, amtCtrl, nameFocus, amtFocus],
+        child: StatefulBuilder(
+          builder: (ctx, setModalState) => Padding(
+            padding: EdgeInsets.fromLTRB(
+              20,
+              0,
+              20,
+              MediaQuery.of(ctx).viewInsets.bottom + 20,
             ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: nameCtrl,
-              autofocus: true,
-              decoration: InputDecoration(
-                hintText: '项目（如：保护壳、换电池、维修）',
-                filled: true,
-                fillColor: c.surfaceSubtle,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide.none,
-                ),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const SheetHandle(),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(ctx),
+                        child: Text(
+                          '取消',
+                          style: TextStyle(color: c.inkSecondary),
+                        ),
+                      ),
+                      const Text(
+                        '追加费用',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: saving
+                            ? null
+                            : () async {
+                                final name = nameCtrl.text.trim();
+                                final parsed = parseItemPriceInput(
+                                  amtCtrl.text,
+                                );
+                                final nextNameErr = name.isEmpty
+                                    ? '请填写项目名称'
+                                    : null;
+                                final nextAmtErr = !parsed.isValid
+                                    ? parsed.error
+                                    : (parsed.value! <= 0
+                                          ? '请输入大于 0 的金额'
+                                          : null);
+                                if (nextNameErr != null || nextAmtErr != null) {
+                                  setModalState(() {
+                                    nameError = nextNameErr;
+                                    amtError = nextAmtErr;
+                                    saveError = null;
+                                  });
+                                  if (nextNameErr != null) {
+                                    nameFocus.requestFocus();
+                                  } else {
+                                    amtFocus.requestFocus();
+                                  }
+                                  return;
+                                }
+                                setModalState(() {
+                                  nameError = null;
+                                  amtError = null;
+                                  saveError = null;
+                                  saving = true;
+                                });
+                                try {
+                                  await vm.addExtra(
+                                    item.id,
+                                    name,
+                                    parsed.value!,
+                                  );
+                                  if (ctx.mounted) Navigator.pop(ctx);
+                                } catch (e) {
+                                  if (ctx.mounted) {
+                                    setModalState(() {
+                                      saving = false;
+                                      saveError = formatItemSaveError(e);
+                                    });
+                                  }
+                                }
+                              },
+                        child: Text(
+                          saving ? '保存中' : '保存',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w600,
+                            color: saving ? c.inkTertiary : c.ink,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (saveError != null) ...[
+                    const SizedBox(height: 6),
+                    _sheetErrorBanner(c, saveError!),
+                  ],
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: nameCtrl,
+                    focusNode: nameFocus,
+                    enabled: !saving,
+                    autofocus: true,
+                    onChanged: (v) {
+                      if (nameError != null && v.trim().isNotEmpty) {
+                        setModalState(() => nameError = null);
+                      }
+                    },
+                    decoration: InputDecoration(
+                      hintText: '项目（如：保护壳、换电池、维修）',
+                      hintStyle: TextStyle(color: c.inkTertiary),
+                      errorText: nameError,
+                      errorStyle: TextStyle(color: c.crimson, fontSize: 12),
+                      filled: true,
+                      fillColor: c.surfaceSubtle,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: BorderSide.none,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: amtCtrl,
+                    focusNode: amtFocus,
+                    enabled: !saving,
+                    keyboardType: const TextInputType.numberWithOptions(
+                      decimal: true,
+                    ),
+                    onChanged: (v) {
+                      if (amtError != null) {
+                        final res = parseItemPriceInput(v);
+                        if (res.isValid && res.value! > 0) {
+                          setModalState(() => amtError = null);
+                        }
+                      }
+                    },
+                    decoration: InputDecoration(
+                      hintText: '金额 (¥)',
+                      hintStyle: TextStyle(color: c.inkTertiary),
+                      errorText: amtError,
+                      errorStyle: TextStyle(color: c.crimson, fontSize: 12),
+                      filled: true,
+                      fillColor: c.surfaceSubtle,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: BorderSide.none,
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: amtCtrl,
-              keyboardType: const TextInputType.numberWithOptions(decimal: true),
-              decoration: InputDecoration(
-                hintText: '金额 (¥)',
-                filled: true,
-                fillColor: c.surfaceSubtle,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide.none,
-                ),
-              ),
-            ),
-          ],
+          ),
         ),
       ),
     );
   }
 
-  void _openEditExtraSheet(BuildContext context, AssetItem item, ItemExtra extra) {
+  void _openEditExtraSheet(
+    BuildContext context,
+    AssetItem item,
+    ItemExtra extra,
+  ) {
     final c = context.g;
     final nameCtrl = TextEditingController(text: extra.name);
     final amtCtrl = TextEditingController(
-      text: extra.amount == extra.amount.roundToDouble()
-          ? extra.amount.round().toString()
-          : extra.amount.toStringAsFixed(2),
+      text: extra.amount.isFinite
+          ? (extra.amount == extra.amount.roundToDouble()
+                ? extra.amount.round().toString()
+                : extra.amount.toStringAsFixed(2))
+          : '',
     );
+    final nameFocus = FocusNode();
+    final amtFocus = FocusNode();
+    String? nameError;
+    String? amtError;
+    String? actionError;
+    var saving = false;
+    var deleting = false;
 
     showModalBottomSheet<void>(
       context: context,
@@ -1071,71 +1540,189 @@ class ItemDetailPage extends StatelessWidget {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
-      builder: (ctx) => Padding(
-        padding: EdgeInsets.fromLTRB(
-          20,
-          0,
-          20,
-          MediaQuery.of(ctx).viewInsets.bottom + 20,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const SheetHandle(),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                TextButton(
-                  onPressed: () async {
-                    Navigator.pop(ctx);
-                    await vm.deleteExtra(item.id, extra.id);
-                  },
-                  child: Text('删除', style: TextStyle(color: c.crimson)),
-                ),
-                const Text('编辑附加费用', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w500)),
-                TextButton(
-                  onPressed: () async {
-                    final name = nameCtrl.text.trim();
-                    final amt = double.tryParse(amtCtrl.text.trim()) ?? 0;
-                    if (name.isEmpty || amt <= 0) return;
-                    Navigator.pop(ctx);
-                    await vm.updateExtra(
-                      item.id,
-                      extra.copyWith(name: name, amount: amt),
-                    );
-                  },
-                  child: Text('保存', style: TextStyle(fontWeight: FontWeight.w600, color: c.ink)),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: nameCtrl,
-              decoration: InputDecoration(
-                hintText: '项目名称',
-                filled: true,
-                fillColor: c.surfaceSubtle,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide.none,
+      builder: (ctx) => SheetResourceScope(
+        disposables: [nameCtrl, amtCtrl, nameFocus, amtFocus],
+        child: StatefulBuilder(
+          builder: (ctx, setModalState) {
+            final busy = saving || deleting;
+            return Padding(
+              padding: EdgeInsets.fromLTRB(
+                20,
+                0,
+                20,
+                MediaQuery.of(ctx).viewInsets.bottom + 20,
+              ),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const SheetHandle(),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        TextButton(
+                          onPressed: busy
+                              ? null
+                              : () async {
+                                  setModalState(() {
+                                    deleting = true;
+                                    actionError = null;
+                                  });
+                                  try {
+                                    await vm.deleteExtra(item.id, extra.id);
+                                    if (ctx.mounted) Navigator.pop(ctx);
+                                  } catch (e) {
+                                    if (ctx.mounted) {
+                                      setModalState(() {
+                                        deleting = false;
+                                        actionError = formatItemSaveError(
+                                          e,
+                                          fallback: '删除附加费用失败，请稍后重试',
+                                        );
+                                      });
+                                    }
+                                  }
+                                },
+                          child: Text(
+                            deleting ? '删除中' : '删除',
+                            style: TextStyle(
+                              color: busy ? c.inkTertiary : c.crimson,
+                            ),
+                          ),
+                        ),
+                        const Text(
+                          '编辑附加费用',
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: busy
+                              ? null
+                              : () async {
+                                  final name = nameCtrl.text.trim();
+                                  final parsed = parseItemPriceInput(
+                                    amtCtrl.text,
+                                  );
+                                  final nextNameErr = name.isEmpty
+                                      ? '请填写项目名称'
+                                      : null;
+                                  final nextAmtErr = !parsed.isValid
+                                      ? parsed.error
+                                      : (parsed.value! <= 0
+                                            ? '请输入大于 0 的金额'
+                                            : null);
+                                  if (nextNameErr != null ||
+                                      nextAmtErr != null) {
+                                    setModalState(() {
+                                      nameError = nextNameErr;
+                                      amtError = nextAmtErr;
+                                      actionError = null;
+                                    });
+                                    if (nextNameErr != null) {
+                                      nameFocus.requestFocus();
+                                    } else {
+                                      amtFocus.requestFocus();
+                                    }
+                                    return;
+                                  }
+                                  setModalState(() {
+                                    nameError = null;
+                                    amtError = null;
+                                    actionError = null;
+                                    saving = true;
+                                  });
+                                  try {
+                                    await vm.updateExtra(
+                                      item.id,
+                                      extra.copyWith(
+                                        name: name,
+                                        amount: parsed.value!,
+                                      ),
+                                    );
+                                    if (ctx.mounted) Navigator.pop(ctx);
+                                  } catch (e) {
+                                    if (ctx.mounted) {
+                                      setModalState(() {
+                                        saving = false;
+                                        actionError = formatItemSaveError(e);
+                                      });
+                                    }
+                                  }
+                                },
+                          child: Text(
+                            saving ? '保存中' : '保存',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w600,
+                              color: busy ? c.inkTertiary : c.ink,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (actionError != null) ...[
+                      const SizedBox(height: 6),
+                      _sheetErrorBanner(c, actionError!),
+                    ],
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: nameCtrl,
+                      focusNode: nameFocus,
+                      enabled: !busy,
+                      onChanged: (v) {
+                        if (nameError != null && v.trim().isNotEmpty) {
+                          setModalState(() => nameError = null);
+                        }
+                      },
+                      decoration: InputDecoration(
+                        hintText: '项目名称',
+                        hintStyle: TextStyle(color: c.inkTertiary),
+                        errorText: nameError,
+                        errorStyle: TextStyle(color: c.crimson, fontSize: 12),
+                        filled: true,
+                        fillColor: c.surfaceSubtle,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide: BorderSide.none,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: amtCtrl,
+                      focusNode: amtFocus,
+                      enabled: !busy,
+                      keyboardType: const TextInputType.numberWithOptions(
+                        decimal: true,
+                      ),
+                      onChanged: (v) {
+                        if (amtError != null) {
+                          final res = parseItemPriceInput(v);
+                          if (res.isValid && res.value! > 0) {
+                            setModalState(() => amtError = null);
+                          }
+                        }
+                      },
+                      decoration: InputDecoration(
+                        hintText: '金额 (¥)',
+                        hintStyle: TextStyle(color: c.inkTertiary),
+                        errorText: amtError,
+                        errorStyle: TextStyle(color: c.crimson, fontSize: 12),
+                        filled: true,
+                        fillColor: c.surfaceSubtle,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide: BorderSide.none,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: amtCtrl,
-              keyboardType: const TextInputType.numberWithOptions(decimal: true),
-              decoration: InputDecoration(
-                hintText: '金额 (¥)',
-                filled: true,
-                fillColor: c.surfaceSubtle,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide.none,
-                ),
-              ),
-            ),
-          ],
+            );
+          },
         ),
       ),
     );
@@ -1147,10 +1734,17 @@ class ItemDetailPage extends StatelessWidget {
     double? initialRecovered,
   }) {
     final c = context.g;
+    final defaultRec = initialRecovered ?? (item.price * 0.4);
     final recCtrl = TextEditingController(
-      text: (initialRecovered ?? (item.price * 0.4)).round().toString(),
+      text: (defaultRec.isFinite && defaultRec >= 0)
+          ? defaultRec.round().toString()
+          : '0',
     );
+    final recFocus = FocusNode();
     var reason = '二手转卖';
+    String? recError;
+    String? saveError;
+    var saving = false;
 
     showModalBottomSheet<void>(
       context: context,
@@ -1159,85 +1753,259 @@ class ItemDetailPage extends StatelessWidget {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModalState) => Padding(
-          padding: EdgeInsets.fromLTRB(
-            20,
-            0,
-            20,
-            MediaQuery.of(ctx).viewInsets.bottom + 24,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const SheetHandle(),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      builder: (ctx) => SheetResourceScope(
+        disposables: [recCtrl, recFocus],
+        child: StatefulBuilder(
+          builder: (ctx, setModalState) => Padding(
+            padding: EdgeInsets.fromLTRB(
+              20,
+              0,
+              20,
+              MediaQuery.of(ctx).viewInsets.bottom + 24,
+            ),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  TextButton(
-                    onPressed: () => Navigator.pop(ctx),
-                    child: Text('取消', style: TextStyle(color: c.inkSecondary)),
-                  ),
-                  const Text('退役结算', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w500)),
-                  TextButton(
-                    onPressed: () async {
-                      final rec = double.tryParse(recCtrl.text.trim()) ?? 0;
-                      Navigator.pop(ctx);
-                      await vm.retireItem(item.id, rec, reason);
-                    },
-                    child: Text('确认', style: TextStyle(fontWeight: FontWeight.w600, color: c.ink)),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              Text('转卖或置换回收金额', style: TextStyle(fontSize: 12, color: c.inkTertiary)),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                crossAxisAlignment: CrossAxisAlignment.baseline,
-                textBaseline: TextBaseline.alphabetic,
-                children: [
-                  Text('¥ ', style: TextStyle(fontSize: 22, color: c.inkTertiary)),
-                  SizedBox(
-                    width: 140,
-                    child: TextField(
-                      controller: recCtrl,
-                      textAlign: TextAlign.center,
-                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                      style: TextStyle(
-                        fontSize: 32,
-                        fontWeight: FontWeight.w600,
-                        color: c.ink,
-                        fontFeatures: const [FontFeature.tabularFigures()],
+                  const SheetHandle(),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(ctx),
+                        child: Text(
+                          '取消',
+                          style: TextStyle(color: c.inkSecondary),
+                        ),
                       ),
-                      decoration: const InputDecoration(border: InputBorder.none),
+                      const Text(
+                        '退役结算',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: saving
+                            ? null
+                            : () async {
+                                final parsed = parseItemPriceInput(
+                                  recCtrl.text,
+                                );
+                                if (!parsed.isValid) {
+                                  setModalState(() {
+                                    recError = parsed.error;
+                                    saveError = null;
+                                  });
+                                  recFocus.requestFocus();
+                                  return;
+                                }
+                                setModalState(() {
+                                  recError = null;
+                                  saveError = null;
+                                  saving = true;
+                                });
+                                try {
+                                  await vm.retireItem(
+                                    item.id,
+                                    parsed.value!,
+                                    reason,
+                                  );
+                                  if (ctx.mounted) Navigator.pop(ctx);
+                                } catch (e) {
+                                  if (ctx.mounted) {
+                                    setModalState(() {
+                                      saving = false;
+                                      saveError = formatItemSaveError(
+                                        e,
+                                        fallback:
+                                            '退役结算保存失败，草稿已保留，请检查存储空间或网络后重试',
+                                      );
+                                    });
+                                  }
+                                }
+                              },
+                        child: Text(
+                          saving ? '保存中' : '确认',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w600,
+                            color: saving ? c.inkTertiary : c.ink,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (saveError != null) ...[
+                    const SizedBox(height: 6),
+                    _sheetErrorBanner(c, saveError!),
+                  ],
+                  const SizedBox(height: 8),
+                  Text(
+                    '转卖或置换回收金额',
+                    style: TextStyle(fontSize: 12.5, color: c.inkSecondary),
+                  ),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.baseline,
+                    textBaseline: TextBaseline.alphabetic,
+                    children: [
+                      Text(
+                        '¥ ',
+                        style: TextStyle(
+                          fontSize: 22,
+                          color: recError != null ? c.crimson : c.inkSecondary,
+                        ),
+                      ),
+                      SizedBox(
+                        width: 140,
+                        child: TextField(
+                          controller: recCtrl,
+                          focusNode: recFocus,
+                          enabled: !saving,
+                          textAlign: TextAlign.center,
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                          ),
+                          onChanged: (v) {
+                            if (recError != null &&
+                                parseItemPriceInput(v).isValid) {
+                              setModalState(() => recError = null);
+                            }
+                          },
+                          style: TextStyle(
+                            fontSize: 32,
+                            fontWeight: FontWeight.w600,
+                            color: c.ink,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                          decoration: InputDecoration(
+                            hintText: '0',
+                            hintStyle: TextStyle(color: c.inkTertiary),
+                            border: InputBorder.none,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (recError != null) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      recError!,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w500,
+                        color: c.crimson,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    children: ['二手转卖', '赠送亲友', '以旧换新', '自然报废']
+                        .map(
+                          (r) => ChoiceChip(
+                            label: Text(r),
+                            selected: reason == r,
+                            onSelected: saving
+                                ? null
+                                : (_) => setModalState(() => reason = r),
+                          ),
+                        )
+                        .toList(),
+                  ),
+                  const SizedBox(height: 12),
+                  TextButton.icon(
+                    onPressed: saving
+                        ? null
+                        : () {
+                            Navigator.pop(ctx);
+                            _openResaleCopySheet(context, item);
+                          },
+                    icon: Icon(
+                      Icons.auto_awesome_outlined,
+                      size: 16,
+                      color: c.ochre,
+                    ),
+                    label: Text(
+                      '还没挂出？先用 AI 生成闲鱼出物文案',
+                      style: TextStyle(fontSize: 12.5, color: c.inkSecondary),
                     ),
                   ),
                 ],
               ),
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 8,
-                children: ['二手转卖', '赠送亲友', '以旧换新', '自然报废']
-                    .map(
-                      (r) => ChoiceChip(
-                        label: Text(r),
-                        selected: reason == r,
-                        onSelected: (_) => setModalState(() => reason = r),
-                      ),
-                    )
-                    .toList(),
-              ),
-              const SizedBox(height: 12),
-              TextButton.icon(
-                onPressed: () {
-                  Navigator.pop(ctx);
-                  _openResaleCopySheet(context, item);
-                },
-                icon: Icon(Icons.auto_awesome_outlined, size: 16, color: c.ochre),
-                label: Text(
-                  '还没挂出？先用 AI 生成闲鱼出物文案',
-                  style: TextStyle(fontSize: 12.5, color: c.inkSecondary),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Compact category-specific fallback header rendered when an item has no photo,
+/// replacing a large empty 4:3 box while keeping the archival minimalist aesthetic.
+class _CompactNoPhotoCard extends StatelessWidget {
+  const _CompactNoPhotoCard({required this.category, required this.onAddPhoto});
+
+  final String category;
+  final VoidCallback onAddPhoto;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.g;
+    final style = categoryFallbackStyleFor(category, c);
+
+    return Material(
+      color: style.surface,
+      borderRadius: BorderRadius.circular(18),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onAddPhoto,
+        child: Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: c.hairline, width: 0.6),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 56,
+                height: 56,
+                decoration: BoxDecoration(
+                  color: style.badgeSurface,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: style.accentLine, width: 0.7),
                 ),
+                alignment: Alignment.center,
+                child: Icon(style.icon, size: 26, color: style.iconColor),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '暂无物品图片',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w500,
+                        color: c.ink,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '添加照片或手绘贴图',
+                      style: TextStyle(fontSize: 12.5, color: c.inkSecondary),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Icon(
+                Icons.chevron_right_rounded,
+                size: 18,
+                color: c.inkSecondary,
               ),
             ],
           ),

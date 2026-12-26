@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -24,8 +25,14 @@ class AppViewModel extends ChangeNotifier {
   final DuwuRepository _repo;
 
   bool _initialized = false;
+  Future<void>? _inFlightLocalInit;
   bool _syncing = false;
+  Future<bool>? _inFlightSyncNow;
   String? _lastSyncError;
+  int _widgetSyncGeneration = 0;
+  bool _widgetThumbSyncInFlight = false;
+  bool _widgetThumbResyncQueued = false;
+  bool _disposed = false;
   bool _privacyMode = false;
   bool _gridLayout = true;
   StatusScope _scope = StatusScope.active;
@@ -36,7 +43,11 @@ class AppViewModel extends ChangeNotifier {
   bool get initialized => _initialized;
   bool get syncing => _syncing;
   String? get lastSyncError => _lastSyncError;
+  String? get serverConfigWarning => _repo.storage.lastServerConfigError;
+  bool get isServerCredentialsLocked => _repo.isServerCredentialsLocked;
   int get pendingSyncCount => _repo.pendingSyncCount;
+  int get unuploadedLocalMediaCount => _repo.unuploadedLocalMediaCount;
+  bool get hasUnuploadedLocalMedia => _repo.hasUnuploadedLocalMedia;
   ReminderSettings get reminderSettings => _repo.reminderSettings;
   WidgetPreferences get widgetPreferences => _repo.widgetPreferences;
   List<String> get customCategories => _repo.customCategories;
@@ -111,7 +122,8 @@ class AppViewModel extends ChangeNotifier {
   List<AssetItem> get inUseItems =>
       allItems.where((i) => i.status != ItemStatus.retired).toList();
 
-  int get idleCount => allItems.where((i) => i.status == ItemStatus.idle).length;
+  int get idleCount =>
+      allItems.where((i) => i.status == ItemStatus.idle).length;
   int get retiredCount =>
       allItems.where((i) => i.status == ItemStatus.retired).length;
 
@@ -121,8 +133,7 @@ class AppViewModel extends ChangeNotifier {
   double get totalDailyCost =>
       inUseItems.fold(0.0, (s, i) => s + i.dailyCost());
 
-  double get totalRecovered =>
-      allItems.fold(0.0, (s, i) => s + i.recovered);
+  double get totalRecovered => allItems.fold(0.0, (s, i) => s + i.recovered);
 
   List<String> get existingRooms {
     final set = <String>{};
@@ -150,7 +161,7 @@ class AppViewModel extends ChangeNotifier {
         final extrasHay = it.extras.map((e) => e.name).join(' ');
         final hay =
             '${it.name} ${it.brand} ${it.room} ${it.container} ${it.category} '
-            '${it.channel} ${it.serialNumber} ${it.note} $extrasHay'
+                    '${it.channel} ${it.serialNumber} ${it.note} $extrasHay'
                 .toLowerCase();
         if (!hay.contains(q)) return false;
       }
@@ -179,14 +190,50 @@ class AppViewModel extends ChangeNotifier {
     return null;
   }
 
-  Future<void> init() async {
-    await _repo.init();
-    ProductPhotoStage.activeApiToken = _repo.serverConfig.apiToken;
-    _initialized = true;
-    notifyListeners();
-    _pushNativeIntegrations();
-    if (_repo.serverConfig.isConfigured) {
-      await syncNow();
+  @override
+  void dispose() {
+    _disposed = true;
+    _widgetSyncGeneration++;
+    super.dispose();
+  }
+
+  void _safeNotifyListeners() {
+    if (!_disposed) notifyListeners();
+  }
+
+  /// Loads persisted local snapshot and settings so the UI can render
+  /// immediately without waiting for server sync.
+  Future<void> loadLocalState() {
+    if (_initialized || _disposed) return Future.value();
+    final existing = _inFlightLocalInit;
+    if (existing != null) return existing;
+
+    final future = _runLoadLocalState();
+    _inFlightLocalInit = future;
+    return future;
+  }
+
+  Future<void> _runLoadLocalState() async {
+    try {
+      await _repo.init();
+      if (_disposed) return;
+      ProductPhotoStage.setActiveServerConfig(_repo.serverConfig);
+      _initialized = true;
+      _safeNotifyListeners();
+      _pushNativeIntegrations();
+    } finally {
+      _inFlightLocalInit = null;
+    }
+  }
+
+  Future<void> init({bool awaitServerSync = true}) async {
+    await loadLocalState();
+    if (_disposed || !_repo.serverConfig.isConfigured) return;
+    final syncFuture = syncNow();
+    if (awaitServerSync) {
+      await syncFuture;
+    } else {
+      unawaited(syncFuture);
     }
   }
 
@@ -197,7 +244,26 @@ class AppViewModel extends ChangeNotifier {
 
   void _syncHomeWidget({bool syncPrivacy = false}) {
     final prefs = _repo.widgetPreferences;
+    _pushHomeWidget(
+      prefs: prefs,
+      privacy: syncPrivacy ? _privacyMode : prefs.defaultPrivacy,
+      syncPrivacy: syncPrivacy,
+    );
+  }
+
+  Future<void> _pushHomeWidget({
+    required WidgetPreferences prefs,
+    required bool privacy,
+    required bool syncPrivacy,
+    bool notifyAfterPayload = false,
+  }) async {
+    final mediaServer = ProductPhotoStage.validatedServerConfig(
+      _repo.serverConfig,
+    );
+    final imageSources = <String, String>{};
     final payload = buildWidgetPayload(
+      mediaServer: mediaServer,
+      imageSources: imageSources,
       items: allItems,
       wishes: wishes,
       savedAmount: savedAmount,
@@ -205,25 +271,33 @@ class AppViewModel extends ChangeNotifier {
       poolMode: prefs.poolMode,
     );
     final payloadJson = jsonEncode(payload);
-    final privacy = syncPrivacy ? _privacyMode : prefs.defaultPrivacy;
-
-    NativeBridgeService.instance.syncHomeWidgets(
+    final generation = ++_widgetSyncGeneration;
+    await NativeBridgeService.instance.syncHomeWidgets(
       payloadJson: payloadJson,
       theme: prefs.theme,
       privacy: privacy,
       syncPrivacy: syncPrivacy,
     );
-
-    // Cache thumbnails in background and refresh widgets if any changed
-    () async {
+    if (notifyAfterPayload && !_disposed) notifyListeners();
+    if (_disposed || generation != _widgetSyncGeneration) return;
+    if (_widgetThumbSyncInFlight) {
+      _widgetThumbResyncQueued = true;
+      return;
+    }
+    _widgetThumbSyncInFlight = true;
+    try {
       final nativeState = await NativeBridgeService.instance.getWidgetState();
-      if (nativeState.thumbsDir.isEmpty) return;
+      if (_disposed ||
+          generation != _widgetSyncGeneration ||
+          nativeState.thumbsDir.isEmpty) {
+        return;
+      }
       final changed = await WidgetSyncService.instance.syncThumbnails(
         thumbsDir: nativeState.thumbsDir,
-        payload: payload,
-        serverBaseUrl: _repo.serverConfig.baseUrl,
-        apiToken: _repo.serverConfig.apiToken,
+        desired: imageSources,
+        mediaServer: mediaServer,
       );
+      if (_disposed || generation != _widgetSyncGeneration) return;
       if (changed) {
         await NativeBridgeService.instance.syncHomeWidgets(
           payloadJson: payloadJson,
@@ -232,7 +306,13 @@ class AppViewModel extends ChangeNotifier {
           syncPrivacy: false,
         );
       }
-    }();
+    } finally {
+      _widgetThumbSyncInFlight = false;
+      if (_widgetThumbResyncQueued && !_disposed) {
+        _widgetThumbResyncQueued = false;
+        _syncHomeWidget();
+      }
+    }
   }
 
   Future<void> updateWidgetPreferences(
@@ -240,39 +320,12 @@ class AppViewModel extends ChangeNotifier {
     bool syncPrivacy = false,
   }) async {
     await _repo.saveWidgetPreferences(prefs);
-    final payload = buildWidgetPayload(
-      items: allItems,
-      wishes: wishes,
-      savedAmount: savedAmount,
-      resistedCount: resistedCount,
-      poolMode: prefs.poolMode,
-    );
-    final payloadJson = jsonEncode(payload);
-    await NativeBridgeService.instance.syncHomeWidgets(
-      payloadJson: payloadJson,
-      theme: prefs.theme,
+    await _pushHomeWidget(
+      prefs: prefs,
       privacy: prefs.defaultPrivacy,
       syncPrivacy: syncPrivacy,
+      notifyAfterPayload: true,
     );
-    notifyListeners();
-
-    final nativeState = await NativeBridgeService.instance.getWidgetState();
-    if (nativeState.thumbsDir.isNotEmpty) {
-      final changed = await WidgetSyncService.instance.syncThumbnails(
-        thumbsDir: nativeState.thumbsDir,
-        payload: payload,
-        serverBaseUrl: _repo.serverConfig.baseUrl,
-        apiToken: _repo.serverConfig.apiToken,
-      );
-      if (changed) {
-        await NativeBridgeService.instance.syncHomeWidgets(
-          payloadJson: payloadJson,
-          theme: prefs.theme,
-          privacy: prefs.defaultPrivacy,
-          syncPrivacy: false,
-        );
-      }
-    }
   }
 
   void _syncLocalReminders() {
@@ -303,7 +356,9 @@ class AppViewModel extends ChangeNotifier {
 
         for (final daysBefore in [30, 7]) {
           final targetDay = end.subtract(Duration(days: daysBefore));
-          final diffFromNow = targetDay.difference(DateTime(now.year, now.month, now.day)).inDays;
+          final diffFromNow = targetDay
+              .difference(DateTime(now.year, now.month, now.day))
+              .inDays;
           if (diffFromNow >= 0 && diffFromNow <= 45) {
             reminders.add(
               ScheduledReminder(
@@ -323,7 +378,9 @@ class AppViewModel extends ChangeNotifier {
         final start = DateTime.tryParse(w.createdDate);
         if (start == null) continue;
         final matureDay = start.add(Duration(days: w.coolDays));
-        final diff = matureDay.difference(DateTime(now.year, now.month, now.day)).inDays;
+        final diff = matureDay
+            .difference(DateTime(now.year, now.month, now.day))
+            .inDays;
         if (diff >= 0 && diff <= 60) {
           reminders.add(
             ScheduledReminder(
@@ -341,7 +398,11 @@ class AppViewModel extends ChangeNotifier {
       for (final it in inUseItems) {
         final left = it.maintenanceDaysLeft(now);
         if (left == null) continue;
-        final dueDate = DateTime(now.year, now.month, now.day).add(Duration(days: left));
+        final dueDate = DateTime(
+          now.year,
+          now.month,
+          now.day,
+        ).add(Duration(days: left));
         if (left >= 0 && left <= 60) {
           reminders.add(
             ScheduledReminder(
@@ -372,7 +433,8 @@ class AppViewModel extends ChangeNotifier {
   Future<void> addCustomCategory(String name) async {
     final clean = name.trim();
     if (clean.isEmpty || clean == '全部') return;
-    if (kItemCategories.contains(clean) || _repo.customCategories.contains(clean)) {
+    if (kItemCategories.contains(clean) ||
+        _repo.customCategories.contains(clean)) {
       return;
     }
     await _repo.saveCustomCategories([..._repo.customCategories, clean]);
@@ -431,29 +493,156 @@ class AppViewModel extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> verifyAndBindServer(ServerConfig cfg) async {
-    await _repo.verifyAuthAndFetch(cfg);
-    await _repo.saveServerConfig(cfg);
-    ProductPhotoStage.activeApiToken = cfg.apiToken;
-    notifyListeners();
-    await syncNow();
+  Future<ServerBindPlan> prepareServerBind(ServerConfig cfg) {
+    return _repo.prepareServerBind(cfg);
   }
 
-  Future<bool> syncNow() async {
-    if (!_repo.serverConfig.isConfigured) return false;
+  Future<void> recoverOriginalServerCredentials(
+    ServerConfig cfg, {
+    bool confirmed = false,
+  }) async {
     _syncing = true;
     _lastSyncError = null;
+    _widgetSyncGeneration++;
     notifyListeners();
     try {
-      await _repo.syncWithServer();
+      await _repo.recoverOriginalServerCredentials(cfg, confirmed: confirmed);
+      ProductPhotoStage.setActiveServerConfig(
+        _repo.serverConfig,
+        forceRefresh: true,
+      );
       _pushNativeIntegrations();
-      return true;
     } catch (e) {
-      _lastSyncError = e.toString();
-      return false;
+      ProductPhotoStage.setActiveServerConfig(_repo.serverConfig);
+      _lastSyncError = formatUserFriendlyError(
+        e,
+        fallback: '恢复原服务器连接失败，已保留本机记录与待同步内容',
+      );
+      rethrow;
     } finally {
       _syncing = false;
       notifyListeners();
+    }
+  }
+
+  Future<ServerBindCommitResult> commitServerBind(
+    ServerBindPlan plan, {
+    bool confirmSameServerHttpsUpgrade = false,
+  }) async {
+    _syncing = true;
+    _lastSyncError = null;
+    _widgetSyncGeneration++;
+    notifyListeners();
+    try {
+      final result = await _repo.commitServerBind(
+        plan,
+        confirmSameServerHttpsUpgrade: confirmSameServerHttpsUpgrade,
+      );
+      if (result.followUpSyncError != null) {
+        _lastSyncError = formatUserFriendlyError(
+          result.followUpSyncError!,
+          fallback: '同步失败，请检查网络连接与服务器配置',
+        );
+      }
+      ProductPhotoStage.setActiveServerConfig(
+        _repo.serverConfig,
+        forceRefresh: true,
+      );
+      _pushNativeIntegrations();
+      return result;
+    } catch (e) {
+      ProductPhotoStage.setActiveServerConfig(_repo.serverConfig);
+      _lastSyncError = formatUserFriendlyError(
+        e,
+        fallback: '服务器绑定失败，已保留本地数据与原有配置',
+      );
+      rethrow;
+    } finally {
+      _syncing = false;
+      notifyListeners();
+    }
+  }
+
+  Future<ServerBindCommitResult> verifyAndBindServer(
+    ServerConfig cfg, {
+    bool confirmInitialMerge = false,
+    bool confirmServerSwitch = false,
+    bool confirmSameServerHttpsUpgrade = false,
+  }) async {
+    final plan = await prepareServerBind(cfg);
+    if (plan.hasConflicts) {
+      throw DuwuSyncException(
+        ServerBindErrorCode.conflict,
+        plan.buildConflictSummary(),
+      );
+    }
+    if (plan.mode == ServerBindMode.initialMerge && !confirmInitialMerge) {
+      throw const DuwuSyncException(
+        ServerBindErrorCode.confirmationRequired,
+        '检测到本地存在未同步记录，请先确认合并方案后再执行绑定',
+      );
+    }
+    if (plan.mode == ServerBindMode.serverSwitch && !confirmServerSwitch) {
+      throw const DuwuSyncException(
+        ServerBindErrorCode.confirmationRequired,
+        '切换服务器会替换手机本地缓存，请先确认后再继续',
+      );
+    }
+    if (plan.mode == ServerBindMode.sameServerHttpsUpgrade &&
+        !confirmSameServerHttpsUpgrade) {
+      throw const DuwuSyncException(
+        ServerBindErrorCode.confirmationRequired,
+        '升级旧公网 HTTP 到同一台服务器的 HTTPS 前，请先明确确认原新地址、待同步内容及数据目录一致后再继续',
+      );
+    }
+    return commitServerBind(
+      plan,
+      confirmSameServerHttpsUpgrade: confirmSameServerHttpsUpgrade,
+    );
+  }
+
+  Future<bool> syncNow() {
+    if (_disposed || !_repo.serverConfig.isConfigured) {
+      return Future.value(false);
+    }
+    final existing = _inFlightSyncNow;
+    if (existing != null) return existing;
+
+    final completer = Completer<bool>();
+    final future = completer.future;
+    _inFlightSyncNow = future;
+    completer.complete(_runSyncNow(future));
+    return future;
+  }
+
+  Future<bool> _runSyncNow(Future<bool> currentSync) async {
+    try {
+      if (_disposed) return false;
+      _syncing = true;
+      _lastSyncError = null;
+      _safeNotifyListeners();
+      await _repo.syncWithServer();
+      if (_disposed) return false;
+      ProductPhotoStage.setActiveServerConfig(
+        _repo.serverConfig,
+        forceRefresh: true,
+      );
+      _pushNativeIntegrations();
+      return true;
+    } catch (e) {
+      if (!_disposed) {
+        _lastSyncError = formatUserFriendlyError(
+          e,
+          fallback: '同步失败，请检查网络连接与服务器配置',
+        );
+      }
+      return false;
+    } finally {
+      if (identical(_inFlightSyncNow, currentSync)) {
+        _inFlightSyncNow = null;
+      }
+      _syncing = false;
+      _safeNotifyListeners();
     }
   }
 
@@ -463,12 +652,11 @@ class AppViewModel extends ChangeNotifier {
     String? apiKey,
     String? imageModel,
     String? visionModel,
-  }) =>
-      _repo.saveAiConfig(
-        apiKey: apiKey,
-        imageModel: imageModel,
-        visionModel: visionModel,
-      );
+  }) => _repo.saveAiConfig(
+    apiKey: apiKey,
+    imageModel: imageModel,
+    visionModel: visionModel,
+  );
 
   Future<AiRecognizeResult> recognizePhoto(File file) =>
       _repo.recognizePhoto(file);
@@ -479,8 +667,7 @@ class AppViewModel extends ChangeNotifier {
   Future<ParsedLinkItem> parseEcommerceLink(
     String text, {
     bool generateSticker = true,
-  }) =>
-      _repo.parseEcommerceLink(text, generateSticker: generateSticker);
+  }) => _repo.parseEcommerceLink(text, generateSticker: generateSticker);
 
   Future<ResaleCopyResult> generateResaleCopy(
     AssetItem item, {
@@ -493,8 +680,7 @@ class AppViewModel extends ChangeNotifier {
     required String name,
     String brand = '',
     String category = '',
-  }) =>
-      _repo.generateSticker(name: name, brand: brand, category: category);
+  }) => _repo.generateSticker(name: name, brand: brand, category: category);
 
   Future<String?> uploadPhoto(File file) => _repo.uploadPhoto(file);
 
@@ -561,7 +747,9 @@ class AppViewModel extends ChangeNotifier {
   Future<void> toggleIdle(String itemId) async {
     final it = findItemById(itemId);
     if (it == null) return;
-    final next = it.status == ItemStatus.idle ? ItemStatus.active : ItemStatus.idle;
+    final next = it.status == ItemStatus.idle
+        ? ItemStatus.active
+        : ItemStatus.idle;
     await _repo.upsertItem(it.copyWith(status: next));
     _pushNativeIntegrations();
     notifyListeners();
@@ -575,7 +763,11 @@ class AppViewModel extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> retireItem(String itemId, double recovered, String reason) async {
+  Future<void> retireItem(
+    String itemId,
+    double recovered,
+    String reason,
+  ) async {
     await _repo.retireItem(
       itemId,
       recovered: recovered,
@@ -590,7 +782,11 @@ class AppViewModel extends ChangeNotifier {
     final it = findItemById(itemId);
     if (it == null) return;
     await _repo.upsertItem(
-      it.copyWith(status: ItemStatus.active, retiredDate: '', retiredReason: ''),
+      it.copyWith(
+        status: ItemStatus.active,
+        retiredDate: '',
+        retiredReason: '',
+      ),
     );
     _pushNativeIntegrations();
     notifyListeners();
@@ -644,7 +840,10 @@ class AppViewModel extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> fulfillWishWithItem(String wishId, AssetItem confirmedItem) async {
+  Future<void> fulfillWishWithItem(
+    String wishId,
+    AssetItem confirmedItem,
+  ) async {
     await _repo.fulfillWishWithItem(wishId, confirmedItem);
     _pushNativeIntegrations();
     notifyListeners();
@@ -670,7 +869,16 @@ class AppViewModel extends ChangeNotifier {
   }
 
   Future<void> clearLocalData() async {
+    final wasLocked = _repo.isServerCredentialsLocked;
+    _widgetSyncGeneration++;
     await _repo.clearAllLocalData();
+    if (wasLocked) {
+      _lastSyncError = null;
+    }
+    ProductPhotoStage.setActiveServerConfig(
+      _repo.serverConfig,
+      forceRefresh: wasLocked,
+    );
     _pushNativeIntegrations();
     notifyListeners();
   }

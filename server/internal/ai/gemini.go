@@ -91,11 +91,12 @@ type RecognizeResult struct {
 }
 
 type Service struct {
-	mu         sync.RWMutex
-	cfgPath    string
-	uploadDir  string
-	fileCfg    Config
-	httpClient *http.Client
+	mu             sync.RWMutex
+	cfgPath        string
+	uploadDir      string
+	fileCfg        Config
+	httpClient     *http.Client
+	outboundClient *http.Client
 }
 
 func NewService(dataDir, uploadDir string) *Service {
@@ -107,6 +108,7 @@ func NewService(dataDir, uploadDir string) *Service {
 		httpClient: &http.Client{
 			Timeout: 90 * time.Second,
 		},
+		outboundClient: newSafeOutboundClient(),
 	}
 	s.loadFromDisk()
 	return s

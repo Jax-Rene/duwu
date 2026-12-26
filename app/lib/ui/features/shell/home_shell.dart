@@ -32,16 +32,19 @@ class HomeShell extends StatefulWidget {
 class _HomeShellState extends State<HomeShell> {
   int _index = 0;
   bool _dialOpen = false;
+  bool _readingWishClipboard = false;
   final _updateService = UpdateService();
   final _searchTrigger = ValueNotifier<int>(0);
+  final _shareGate = IncomingShareGate();
   StreamSubscription<IncomingSharePayload>? _shareSub;
 
   @override
   void initState() {
     super.initState();
     NativeBridgeService.instance.init();
-    _shareSub =
-        NativeBridgeService.instance.onShareReceived.listen(_handleSharePayload);
+    _shareSub = NativeBridgeService.instance.onShareReceived.listen(
+      _onLiveShareReceived,
+    );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _silentCheckUpdate();
       _consumeInitialShare();
@@ -55,17 +58,27 @@ class _HomeShellState extends State<HomeShell> {
     super.dispose();
   }
 
+  void _onLiveShareReceived(IncomingSharePayload payload) {
+    _shareGate.markLiveShare();
+    _handleSharePayload(payload);
+  }
+
   Future<void> _consumeInitialShare() async {
     final initial = await NativeBridgeService.instance.consumeInitialShare();
-    if (initial != null && mounted) {
+    if (initial != null && mounted && _shareGate.tryConsumeInitialShare()) {
       _handleSharePayload(initial);
     }
   }
 
   void _handleSharePayload(IncomingSharePayload payload) {
     if (!mounted) return;
-    if (const {'quick_add', 'search', 'wish', 'home', 'item'}
-        .contains(payload.type)) {
+    if (const {
+      'quick_add',
+      'search',
+      'wish',
+      'home',
+      'item',
+    }.contains(payload.type)) {
       Navigator.of(context).popUntil((route) => route.isFirst);
     }
     if (payload.type == 'quick_add') {
@@ -107,16 +120,49 @@ class _HomeShellState extends State<HomeShell> {
       _showSharedTextActionSheet(payload.text.trim());
       return;
     }
-    if (payload.type == 'image' && payload.path.isNotEmpty) {
-      final file = File(payload.path);
-      if (!file.existsSync()) return;
-      setState(() => _index = 0);
-      showAddItemSheet(
-        context,
-        widget.vm,
-        initialPhotoFile: file,
-      );
+    if (payload.type == 'image_error') {
+      _showShareErrorNotice(payload.text);
+      return;
     }
+    if (payload.type == 'image') {
+      final path = payload.path.trim();
+      if (path.isEmpty) {
+        _showShareErrorNotice(payload.text);
+        return;
+      }
+      final file = File(path);
+      if (!file.existsSync()) {
+        _showShareErrorNotice(kDefaultShareImageErrorMessage);
+        return;
+      }
+      setState(() {
+        _index = 0;
+        _dialOpen = false;
+      });
+      showAddItemSheet(context, widget.vm, initialPhotoFile: file);
+    }
+  }
+
+  void _showShareErrorNotice(String rawMessage) {
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (messenger == null) return;
+    final message = sanitizeShareErrorMessage(rawMessage);
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          behavior: SnackBarBehavior.floating,
+          margin: EdgeInsets.fromLTRB(
+            16,
+            0,
+            16,
+            MediaQuery.paddingOf(context).bottom + 78,
+          ),
+          duration: const Duration(seconds: 4),
+        ),
+      );
   }
 
   void _showSharedTextActionSheet(String text) {
@@ -136,7 +182,7 @@ class _HomeShellState extends State<HomeShell> {
             children: [
               const SheetHandle(),
               Text(
-                '收到商品分享链接，如何处理？',
+                '收到分享内容，如何处理？',
                 style: TextStyle(
                   fontSize: 16,
                   fontWeight: FontWeight.w600,
@@ -146,46 +192,54 @@ class _HomeShellState extends State<HomeShell> {
               const SizedBox(height: 12),
               HairlineCard(
                 radius: 16,
-                child: Column(
-                  children: [
-                    ListTile(
-                      leading: Icon(Icons.link_rounded, color: c.ink),
-                      title: const Text('电商链接导入为已有物品'),
-                      subtitle: Text(
-                        '直接抓取商品信息并渲染卡片入库',
-                        style: TextStyle(fontSize: 12, color: c.inkTertiary),
-                      ),
-                      onTap: () {
-                        Navigator.pop(ctx);
-                        Navigator.of(context).push(
-                          CupertinoPageRoute(
-                            builder: (_) => OrderImportPage(
-                              vm: widget.vm,
-                              initialShareText: text,
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: Column(
+                    children: [
+                      ListTile(
+                        leading: Icon(Icons.link_rounded, color: c.ink),
+                        title: const Text('电商链接导入为已有物品'),
+                        subtitle: Text(
+                          '预填到导入页，确认后再解析入库',
+                          style: TextStyle(fontSize: 12, color: c.inkTertiary),
+                        ),
+                        onTap: () {
+                          Navigator.pop(ctx);
+                          if (!mounted) return;
+                          Navigator.of(context).push(
+                            CupertinoPageRoute(
+                              builder: (_) => OrderImportPage(
+                                vm: widget.vm,
+                                initialShareText: text,
+                              ),
                             ),
-                          ),
-                        );
-                      },
-                    ),
-                    Divider(height: 1, color: c.hairline),
-                    ListTile(
-                      leading: Icon(Icons.favorite_border_rounded, color: c.ink),
-                      title: const Text('加入冷静期心愿单'),
-                      subtitle: Text(
-                        '先冷静几天再决定是否入手',
-                        style: TextStyle(fontSize: 12, color: c.inkTertiary),
+                          );
+                        },
                       ),
-                      onTap: () {
-                        Navigator.pop(ctx);
-                        setState(() => _index = 3);
-                        showAddWishSheet(
-                          context,
-                          widget.vm,
-                          initialLinkText: text,
-                        );
-                      },
-                    ),
-                  ],
+                      Divider(height: 1, color: c.hairline),
+                      ListTile(
+                        leading: Icon(
+                          Icons.favorite_border_rounded,
+                          color: c.ink,
+                        ),
+                        title: const Text('加入冷静期心愿单'),
+                        subtitle: Text(
+                          '预填到心愿单，确认后再解析或手动保存',
+                          style: TextStyle(fontSize: 12, color: c.inkTertiary),
+                        ),
+                        onTap: () {
+                          Navigator.pop(ctx);
+                          if (!mounted) return;
+                          setState(() => _index = 3);
+                          showAddWishSheet(
+                            context,
+                            widget.vm,
+                            initialLinkText: text,
+                          );
+                        },
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ],
@@ -228,25 +282,34 @@ class _HomeShellState extends State<HomeShell> {
       imageQuality: 88,
     );
     if (xfile == null || !mounted) return;
-    showAddItemSheet(
-      context,
-      widget.vm,
-      initialPhotoFile: File(xfile.path),
-    );
+    showAddItemSheet(context, widget.vm, initialPhotoFile: File(xfile.path));
   }
 
   Future<void> _pasteLinkForWish() async {
+    if (_readingWishClipboard) return;
+    _readingWishClipboard = true;
     String? raw;
+    String? notice;
     try {
-      final data = await Clipboard.getData('text/plain');
+      final data = await Clipboard.getData(Clipboard.kTextPlain);
       final text = data?.text?.trim() ?? '';
-      if (text.isNotEmpty) raw = text;
-    } catch (_) {}
+      if (text.isNotEmpty) {
+        raw = text;
+      } else {
+        notice = '剪贴板为空，请先复制商品分享口令或链接，或直接手动输入';
+      }
+    } catch (_) {
+      notice = '无法读取剪贴板，请检查系统权限或在输入框中手动粘贴';
+    } finally {
+      _readingWishClipboard = false;
+    }
     if (!mounted) return;
+    // Prefill only; parsing happens strictly after explicit confirmation in sheet.
     showAddWishSheet(
       context,
       widget.vm,
       initialLinkText: raw,
+      initialNotice: notice,
     );
   }
 
@@ -262,7 +325,7 @@ class _HomeShellState extends State<HomeShell> {
         LiquidGlassActionItem(
           icon: Icons.link_rounded,
           label: '粘贴链接加心愿',
-          subtitle: '小红书 / 淘宝 / 京东 / 闲鱼',
+          subtitle: '先预填剪贴板，确认后解析',
           primary: true,
           onTap: _pasteLinkForWish,
         ),
@@ -278,23 +341,21 @@ class _HomeShellState extends State<HomeShell> {
       LiquidGlassActionItem(
         icon: Icons.link_rounded,
         label: '电商链接导入',
-        subtitle: '小红书 / 淘宝 / 京东 / 闲鱼',
+        subtitle: '手动粘贴，确认后解析',
         onTap: () => Navigator.of(context).push(
-          CupertinoPageRoute(
-            builder: (_) => OrderImportPage(vm: widget.vm),
-          ),
+          CupertinoPageRoute(builder: (_) => OrderImportPage(vm: widget.vm)),
         ),
       ),
       LiquidGlassActionItem(
         icon: Icons.photo_library_outlined,
-        label: '相册图片识别',
-        subtitle: '选图自动识物',
+        label: '从相册选图',
+        subtitle: '先预览，可选 AI 识物',
         onTap: () => _pickAndAddItem(ImageSource.gallery),
       ),
       LiquidGlassActionItem(
         icon: Icons.photo_camera_outlined,
-        label: '拍照识物手绘',
-        subtitle: '一键生成手绘贴纸',
+        label: '拍照添加',
+        subtitle: '先预览，可生成手绘贴纸',
         primary: true,
         onTap: () => _pickAndAddItem(ImageSource.camera),
       ),
@@ -398,8 +459,9 @@ class _HomeShellState extends State<HomeShell> {
   Widget _navItem(int idx, IconData icon, IconData activeIcon, String label) {
     final c = context.g;
     final selected = _index == idx;
-    final inactiveColor =
-        c.isDark ? Colors.white.withValues(alpha: 0.54) : c.inkTertiary;
+    final inactiveColor = c.isDark
+        ? Colors.white.withValues(alpha: 0.54)
+        : c.inkTertiary;
     return Expanded(
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,

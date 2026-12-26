@@ -2,7 +2,6 @@ package api
 
 import (
 	"archive/zip"
-	"bytes"
 	"crypto/sha256"
 	"encoding/csv"
 	"encoding/hex"
@@ -15,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/duwu/server/internal/ai"
@@ -23,6 +23,9 @@ import (
 )
 
 type Handler struct {
+	// A restored photo becomes live just before its SQLite transaction. Cleanup
+	// and other imports must never observe or remove it during that interval.
+	uploadsMu sync.Mutex
 	store     *repository.Store
 	uploadDir string
 	aiSvc     *ai.Service
@@ -75,8 +78,8 @@ func (h *Handler) CreateOrUpdateItem(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid json body")
 		return
 	}
-	if strings.TrimSpace(body.Name) == "" {
-		writeError(w, http.StatusBadRequest, "name is required")
+	if err := validateAssetItem(body, nil); err != nil {
+		writeHandlerError(w, err)
 		return
 	}
 	if id := r.PathValue("id"); id != "" {
@@ -101,8 +104,8 @@ func (h *Handler) AddExtra(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid json body")
 		return
 	}
-	if strings.TrimSpace(body.Name) == "" || body.Amount <= 0 {
-		writeError(w, http.StatusBadRequest, "valid name and positive amount required")
+	if err := validateExtraInput(body); err != nil {
+		writeHandlerError(w, err)
 		return
 	}
 	updated, err := h.store.AddExtra(r.Context(), id, body)
@@ -126,8 +129,8 @@ func (h *Handler) UpdateExtra(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body.ID = extraID
-	if strings.TrimSpace(body.Name) == "" || body.Amount <= 0 {
-		writeError(w, http.StatusBadRequest, "valid name and positive amount required")
+	if err := validateExtraInput(body); err != nil {
+		writeHandlerError(w, err)
 		return
 	}
 	updated, err := h.store.UpdateExtra(r.Context(), itemID, body)
@@ -207,6 +210,10 @@ func (h *Handler) RetireItem(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid json body")
 		return
 	}
+	if err := validateNonNegativeAmount(body.Recovered, "退役回血金额"); err != nil {
+		writeHandlerError(w, err)
+		return
+	}
 	updated, err := h.store.RetireItem(r.Context(), id, body.Recovered, body.Reason, body.RetiredDate)
 	if errors.Is(err, repository.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "item not found")
@@ -241,8 +248,8 @@ func (h *Handler) UpsertWish(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid json body")
 		return
 	}
-	if strings.TrimSpace(body.Name) == "" {
-		writeError(w, http.StatusBadRequest, "name is required")
+	if err := validateWishItem(body); err != nil {
+		writeHandlerError(w, err)
 		return
 	}
 	if id := r.PathValue("id"); id != "" {
@@ -297,19 +304,41 @@ func (h *Handler) DeleteWish(w http.ResponseWriter, r *http.Request) {
 
 // ---- Backup Import/Export ----
 
+const headerInsertOnly = "X-Duwu-Insert-Only"
+
 func (h *Handler) ImportBackup(w http.ResponseWriter, r *http.Request) {
-	var snap model.Snapshot
-	if err := json.NewDecoder(io.LimitReader(r.Body, 10<<20)).Decode(&snap); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid backup json")
+	if r.ContentLength > maxBackupSnapshotBytes {
+		writeError(w, http.StatusRequestEntityTooLarge, "备份 JSON 超过 10MB 限制，请精简备份后重试")
 		return
 	}
-	if err := h.store.ImportSnapshot(r.Context(), snap); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+	r.Body = http.MaxBytesReader(w, r.Body, maxBackupSnapshotBytes)
+	raw, err := readBoundedBytes(r.Body, maxBackupSnapshotBytes, "备份 JSON 超过 10MB 限制，请精简备份后重试")
+	if err != nil {
+		writeHandlerError(w, err)
+		return
+	}
+	snap, err := parseAndValidateSnapshot(raw)
+	if err != nil {
+		writeHandlerError(w, err)
+		return
+	}
+	var importErr error
+	if r.Header.Get(headerInsertOnly) == "1" {
+		importErr = h.store.ImportSnapshotInsertOnly(r.Context(), snap)
+	} else {
+		importErr = h.store.ImportSnapshot(r.Context(), snap)
+	}
+	if importErr != nil {
+		if errors.Is(importErr, repository.ErrImportConflict) {
+			writeError(w, http.StatusConflict, "检测到相同 ID 的物品、心愿或附加费用冲突，已中止本次导入并回滚变更，请刷新后重试")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "导入备份数据失败，已回滚本次变更")
 		return
 	}
 	out, err := h.store.Snapshot(r.Context())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeError(w, http.StatusInternalServerError, "读取导入后的快照失败")
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -378,11 +407,7 @@ func (h *Handler) ExportBackupZip(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	refs, err := h.store.ReferencedUploadFiles(r.Context())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
+	refs := repository.SnapshotUploadFiles(snap)
 
 	filename := fmt.Sprintf("duwu-backup-%s.zip", time.Now().Format("20060102"))
 	w.Header().Set("Content-Type", "application/zip")
@@ -395,9 +420,25 @@ func (h *Handler) ExportBackupZip(w http.ResponseWriter, r *http.Request) {
 		_, _ = f.Write(snapBytes)
 	}
 
+	seenRefs := make(map[string]struct{}, len(refs))
 	for name := range refs {
 		safe := filepath.Base(name)
+		if !isSafeUploadFilename(safe) {
+			continue
+		}
+		if _, ok := allowedUploadContentTypes[strings.ToLower(filepath.Ext(safe))]; !ok {
+			continue
+		}
+		key := strings.ToLower(safe)
+		if _, dup := seenRefs[key]; dup {
+			continue
+		}
+		seenRefs[key] = struct{}{}
 		fullPath := filepath.Join(h.uploadDir, safe)
+		info, err := os.Lstat(fullPath)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
 		data, err := os.ReadFile(fullPath)
 		if err != nil {
 			continue
@@ -409,73 +450,114 @@ func (h *Handler) ExportBackupZip(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) ImportBackupZip(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseMultipartForm(128 << 20); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid multipart zip upload")
-		return
-	}
-	file, _, err := r.FormFile("file")
+	part, err := openMultipartFilePart(w, r, "file", maxBackupZipRequestBytes, "备份压缩包请求超过 128MB 限制，请精简备份后重试")
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "missing file field")
+		writeHandlerError(w, err)
 		return
 	}
-	defer file.Close()
+	defer part.Close()
 
-	raw, err := io.ReadAll(io.LimitReader(file, 128<<20))
+	tmpZip, err := os.CreateTemp("", "duwu-backup-import-*.zip")
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "read zip failed")
+		writeError(w, http.StatusInternalServerError, "创建临时备份文件失败")
 		return
 	}
-	zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+	tmpZipPath := tmpZip.Name()
+	defer func() {
+		_ = tmpZip.Close()
+		_ = os.Remove(tmpZipPath)
+	}()
+
+	zipSize, err := io.Copy(tmpZip, io.LimitReader(part, maxBackupZipBytes+1))
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "corrupt zip archive")
-		return
-	}
-
-	var (
-		hasSnap       bool
-		snap          model.Snapshot
-		restoredFiles int
-	)
-
-	for _, f := range zr.File {
-		cleanName := filepath.ToSlash(filepath.Clean(f.Name))
-		if strings.HasPrefix(cleanName, "..") || strings.HasPrefix(cleanName, "/") {
-			continue
+		if isMaxBytesError(err) {
+			writeError(w, http.StatusRequestEntityTooLarge, "备份压缩包超过 128MB 限制，请精简备份后重试")
+			return
 		}
-		rc, err := f.Open()
+		writeError(w, http.StatusBadRequest, "读取备份压缩包失败")
+		return
+	}
+	if zipSize > maxBackupZipBytes {
+		writeError(w, http.StatusRequestEntityTooLarge, "备份压缩包超过 128MB 限制，请精简备份后重试")
+		return
+	}
+
+	zr, err := zip.NewReader(tmpZip, zipSize)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "备份压缩包已损坏或格式无效")
+		return
+	}
+
+	snapFile, uploadFiles, err := inspectBackupZip(zr)
+	if err != nil {
+		writeHandlerError(w, err)
+		return
+	}
+
+	snapRC, err := snapFile.Open()
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "无法读取备份压缩包中的 snapshot.json")
+		return
+	}
+	snapRaw, err := readBoundedBytes(snapRC, min(maxBackupSnapshotBytes, maxBackupTotalUncompressedBytes), "备份压缩包中的 snapshot.json 超过大小限制，请精简后重试")
+	_ = snapRC.Close()
+	if err != nil {
+		writeHandlerError(w, err)
+		return
+	}
+	snap, err := parseAndValidateSnapshot(snapRaw)
+	if err != nil {
+		writeHandlerError(w, err)
+		return
+	}
+
+	// Receive and validate the request before taking the filesystem lock.
+	h.uploadsMu.Lock()
+	defer h.uploadsMu.Unlock()
+	var installedPaths []string
+	rollbackFiles := func() {
+		for _, p := range installedPaths {
+			_ = os.Remove(p)
+		}
+	}
+
+	if len(uploadFiles) > 0 {
+		if err := os.MkdirAll(h.uploadDir, 0o755); err != nil {
+			writeError(w, http.StatusInternalServerError, "准备上传目录失败")
+			return
+		}
+		stageDir, err := os.MkdirTemp(h.uploadDir, ".import-stage-*")
 		if err != nil {
-			continue
+			writeError(w, http.StatusInternalServerError, "创建备份暂存目录失败")
+			return
 		}
-		data, readErr := io.ReadAll(io.LimitReader(rc, 20<<20))
-		_ = rc.Close()
-		if readErr != nil {
-			continue
+		defer os.RemoveAll(stageDir)
+
+		staged, err := h.stageBackupUploads(stageDir, uploadFiles, int64(len(snapRaw)))
+		if err != nil {
+			writeHandlerError(w, err)
+			return
 		}
 
-		if cleanName == "snapshot.json" {
-			if err := json.Unmarshal(data, &snap); err != nil {
-				writeError(w, http.StatusBadRequest, "invalid snapshot.json in zip")
-				return
-			}
-			hasSnap = true
-		} else if strings.HasPrefix(cleanName, "uploads/") && !f.FileInfo().IsDir() {
-			base := filepath.Base(cleanName)
-			if base == "" || base == "." || base == ".." {
+		for _, s := range staged {
+			if s.identical {
 				continue
 			}
-			dst := filepath.Join(h.uploadDir, base)
-			if err := os.WriteFile(dst, data, 0o644); err == nil {
-				restoredFiles++
+			installed, err := installStagedFile(s.stagePath, s.livePath, s.name)
+			if err != nil {
+				rollbackFiles()
+				writeHandlerError(w, err)
+				return
+			}
+			if installed {
+				installedPaths = append(installedPaths, s.livePath)
 			}
 		}
 	}
 
-	if !hasSnap {
-		writeError(w, http.StatusBadRequest, "zip missing snapshot.json")
-		return
-	}
 	if err := h.store.ImportSnapshot(r.Context(), snap); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		rollbackFiles()
+		writeError(w, http.StatusInternalServerError, "导入备份数据失败，已回滚本次变更")
 		return
 	}
 	out, err := h.store.Snapshot(r.Context())
@@ -485,11 +567,13 @@ func (h *Handler) ImportBackupZip(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"snapshot":      out,
-		"restoredFiles": restoredFiles,
+		"restoredFiles": len(installedPaths),
 	})
 }
 
 func (h *Handler) CleanupOrphanUploads(w http.ResponseWriter, r *http.Request) {
+	h.uploadsMu.Lock()
+	defer h.uploadsMu.Unlock()
 	refs, err := h.store.ReferencedUploadFiles(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -545,45 +629,35 @@ func (h *Handler) CleanupOrphanUploads(w http.ResponseWriter, r *http.Request) {
 // ---- Image Upload ----
 
 func (h *Handler) UploadImage(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseMultipartForm(12 << 20); err != nil {
-		writeError(w, http.StatusBadRequest, "multipart form too large or invalid")
-		return
-	}
-	file, header, err := r.FormFile("file")
+	part, err := openMultipartFilePart(w, r, "file", maxUploadImageRequestBytes, "上传图片请求超过 10MB 限制，请压缩图片后重试")
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "missing file field")
+		writeHandlerError(w, err)
 		return
 	}
-	defer file.Close()
+	defer part.Close()
 
-	data, err := io.ReadAll(io.LimitReader(file, 10<<20))
+	data, err := readBoundedBytes(part, maxUploadImageBytes, "上传图片超过 10MB 限制，请压缩图片后重试")
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "read upload failed")
+		writeHandlerError(w, err)
 		return
 	}
-	mime := http.DetectContentType(data)
-	ext := ""
-	switch mime {
-	case "image/jpeg":
-		ext = ".jpg"
-	case "image/png":
-		ext = ".png"
-	case "image/webp":
-		ext = ".webp"
-	default:
-		if strings.HasSuffix(strings.ToLower(header.Filename), ".webp") {
-			ext = ".webp"
-		} else {
-			writeError(w, http.StatusUnsupportedMediaType, "only jpeg/png/webp images are supported")
-			return
-		}
+	if len(data) == 0 {
+		writeError(w, http.StatusBadRequest, "上传图片内容为空")
+		return
+	}
+	ext, ok := detectAllowedImageExt(data)
+	if !ok {
+		writeError(w, http.StatusUnsupportedMediaType, "仅支持上传 JPEG、PNG 或 WebP 格式的图片")
+		return
 	}
 
 	sum := sha256.Sum256(data)
 	filename := hex.EncodeToString(sum[:12]) + ext
-	dst := filepath.Join(h.uploadDir, filename)
-	if err := os.WriteFile(dst, data, 0o644); err != nil {
-		writeError(w, http.StatusInternalServerError, "save upload failed")
+	h.uploadsMu.Lock()
+	err = writeFileAtomic(h.uploadDir, filename, data)
+	h.uploadsMu.Unlock()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "保存上传图片失败")
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]string{

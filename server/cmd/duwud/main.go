@@ -17,6 +17,9 @@ import (
 
 func main() {
 	cfg := config.Load()
+	if err := cfg.Validate(); err != nil {
+		log.Fatalf("invalid server configuration: %v", err)
+	}
 
 	conn, err := db.Open(cfg.DBPath)
 	if err != nil {
@@ -24,8 +27,8 @@ func main() {
 	}
 	defer conn.Close()
 
-	if cfg.APIToken == "" {
-		log.Printf("[WARN] DUWU_API_TOKEN is empty; API is open without authentication (fine for local dev, set a token in production)")
+	if cfg.PublicUploads {
+		log.Printf("[WARN] DUWU_PUBLIC_UPLOADS=true; uploaded images under /uploads/ are readable without authentication")
 	}
 
 	store := repository.New(conn)

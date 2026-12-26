@@ -1,9 +1,20 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode"
+)
+
+// DefaultComposePlaceholderToken is the legacy sample token previously shipped in docker-compose.yml.
+const DefaultComposePlaceholderToken = "change-me-to-a-strong-token"
+
+var (
+	ErrEmptyAPIToken       = errors.New("DUWU_API_TOKEN is required")
+	ErrWhitespaceAPIToken  = errors.New("DUWU_API_TOKEN must not contain whitespace")
+	ErrPlaceholderAPIToken = errors.New("DUWU_API_TOKEN must not use the default placeholder value")
 )
 
 // Config holds runtime settings for the self-hosted Duwu server.
@@ -22,10 +33,7 @@ func Load() Config {
 	dbPath := envOr("DUWU_DB_PATH", filepath.Join(dataDir, "duwu.db"))
 	uploadDir := envOr("DUWU_UPLOAD_DIR", filepath.Join(dataDir, "uploads"))
 	token := os.Getenv("DUWU_API_TOKEN")
-	publicUploads := true
-	if raw := strings.TrimSpace(strings.ToLower(os.Getenv("DUWU_PUBLIC_UPLOADS"))); raw == "false" || raw == "0" || raw == "no" {
-		publicUploads = false
-	}
+	publicUploads := isExplicitTrue(os.Getenv("DUWU_PUBLIC_UPLOADS"))
 
 	return Config{
 		Addr:          addr,
@@ -35,6 +43,30 @@ func Load() Config {
 		APIToken:      token,
 		PublicUploads: publicUploads,
 	}
+}
+
+// ValidateAPIToken ensures a configured token is non-empty, contains no whitespace,
+// and does not use the legacy Compose placeholder.
+func ValidateAPIToken(token string) error {
+	if token == "" {
+		return ErrEmptyAPIToken
+	}
+	if strings.IndexFunc(token, unicode.IsSpace) >= 0 {
+		return ErrWhitespaceAPIToken
+	}
+	if strings.EqualFold(token, DefaultComposePlaceholderToken) || strings.EqualFold(token, "dev-token") {
+		return ErrPlaceholderAPIToken
+	}
+	return nil
+}
+
+// Validate verifies that runtime auth settings are safe for server startup.
+func (c Config) Validate() error {
+	return ValidateAPIToken(c.APIToken)
+}
+
+func isExplicitTrue(raw string) bool {
+	return strings.EqualFold(strings.TrimSpace(raw), "true")
 }
 
 func envOr(key, fallback string) string {

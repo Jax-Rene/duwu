@@ -1,10 +1,16 @@
+import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data' show BytesBuilder;
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart'
+    show SynchronousFuture, objectRuntimeType;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../data/services/media_integrity.dart';
+import '../../data/services/server_bind_policy.dart';
 import 'theme.dart';
 
 /// Crisp native surface card with subtle 0.5px hairline border and feather shadow.
@@ -56,9 +62,202 @@ class HairlineCard extends StatelessWidget {
   }
 }
 
+/// Visual styling for category-specific no-photo fallback artwork.
+class CategoryFallbackStyle {
+  const CategoryFallbackStyle({
+    required this.icon,
+    required this.surface,
+    required this.badgeSurface,
+    required this.iconColor,
+    required this.accentLine,
+  });
+
+  final IconData icon;
+  final Color surface;
+  final Color badgeSurface;
+  final Color iconColor;
+  final Color accentLine;
+}
+
+/// Maps an item category to an intentional Material icon without external assets.
+IconData categoryFallbackIcon(String category) {
+  final c = category.trim();
+  if (c == '摄影' || c.contains('相机') || c.contains('镜头') || c.contains('影像')) {
+    return Icons.photo_camera_outlined;
+  }
+  if (c == '数码' ||
+      c.contains('电脑') ||
+      c.contains('手机') ||
+      c.contains('耳机') ||
+      c.contains('电子')) {
+    return Icons.devices_outlined;
+  }
+  if (c == '家居' || c.contains('家具') || c.contains('家电') || c.contains('厨')) {
+    return Icons.chair_outlined;
+  }
+  if (c == '穿戴' ||
+      c.contains('手表') ||
+      c.contains('服') ||
+      c.contains('鞋') ||
+      c.contains('饰')) {
+    return Icons.watch_outlined;
+  }
+  if (c == '生活' || c.contains('咖啡') || c.contains('茶') || c.contains('日用')) {
+    return Icons.coffee_outlined;
+  }
+  if (c == '出行' ||
+      c.contains('箱') ||
+      c.contains('包') ||
+      c.contains('车') ||
+      c.contains('户外')) {
+    return Icons.luggage_outlined;
+  }
+  return Icons.category_outlined;
+}
+
+/// Computes restrained neutral-tinted fallback surface tokens matching the warm
+/// archival paper (Light) and OLED carbon (Dark) palette.
+CategoryFallbackStyle categoryFallbackStyleFor(String category, DuwuColors c) {
+  final icon = categoryFallbackIcon(category);
+  final dark = c.isDark;
+
+  final Color tint;
+  if (icon == Icons.photo_camera_outlined) {
+    tint = dark ? const Color(0xFF23252A) : const Color(0xFFECEEEB);
+  } else if (icon == Icons.devices_outlined) {
+    tint = dark ? const Color(0xFF212329) : const Color(0xFFECEEEF);
+  } else if (icon == Icons.chair_outlined) {
+    tint = dark ? const Color(0xFF272421) : const Color(0xFFF1EEE8);
+  } else if (icon == Icons.watch_outlined) {
+    tint = dark ? const Color(0xFF262326) : const Color(0xFFF0ECEC);
+  } else if (icon == Icons.coffee_outlined) {
+    tint = dark ? const Color(0xFF222623) : const Color(0xFFECEFE9);
+  } else if (icon == Icons.luggage_outlined) {
+    tint = dark ? const Color(0xFF212627) : const Color(0xFFEBEFEF);
+  } else {
+    tint = c.surfaceSubtle;
+  }
+
+  return CategoryFallbackStyle(
+    icon: icon,
+    surface: tint,
+    badgeSurface: dark
+        ? c.surface.withValues(alpha: 0.78)
+        : c.surface.withValues(alpha: 0.84),
+    iconColor: c.inkSecondary,
+    accentLine: c.hairline,
+  );
+}
+
 /// Renders bundled studio sample assets, self-hosted server uploads, or local picked files.
 class ProductPhotoStage extends StatelessWidget {
-  static String activeApiToken = '';
+  static ServerConfig _activeServerConfig = const ServerConfig();
+  static ServerUrlValidation? _activeServerValidation;
+  static final ValueNotifier<int> _remoteRefreshEpoch = ValueNotifier<int>(0);
+  static final Map<({String url, bool authed}), int> _activeRemoteAttempts =
+      <({String url, bool authed}), int>{};
+
+  /// Current refresh epoch bumped on successful sync or credential changes.
+  static int get remoteRefreshEpoch => _remoteRefreshEpoch.value;
+
+  /// Active validated server token, or empty when unbound or invalid.
+  static String get activeApiToken => _activeServerConfig.apiToken;
+
+  static set activeApiToken(String token) {
+    final trimmed = token.trim();
+    setActiveServerConfig(
+      trimmed.isEmpty
+          ? const ServerConfig()
+          : _activeServerConfig.copyWith(apiToken: trimmed),
+    );
+  }
+
+  static (ServerConfig, ServerUrlValidation?) _validateServer(
+    ServerConfig config,
+  ) {
+    if (!config.isConfigured) return (const ServerConfig(), null);
+    final v = validateServerUrl(
+      config.baseUrl,
+      allowInsecureLanHttp: config.allowInsecureLanHttp,
+    );
+    if (!v.isAllowed) return (const ServerConfig(), null);
+    return (
+      ServerConfig(
+        baseUrl: v.normalizedBaseUrl,
+        apiToken: config.apiToken.trim(),
+        allowInsecureLanHttp: config.allowInsecureLanHttp,
+      ),
+      v,
+    );
+  }
+
+  /// Validates and normalizes [config] for protected media requests, returning
+  /// an empty [ServerConfig] when unbound or disallowed by transport policy.
+  static ServerConfig validatedServerConfig(ServerConfig config) =>
+      _validateServer(config).$1;
+
+  /// Sets active bound server credentials for `/uploads/` media; invalid or
+  /// unconfigured configs clear stale credentials.
+  static void setActiveServerConfig(
+    ServerConfig config, {
+    bool forceRefresh = false,
+  }) {
+    final (next, validation) = _validateServer(config);
+    final prev = _activeServerConfig;
+    final changed =
+        prev.baseUrl != next.baseUrl ||
+        prev.apiToken != next.apiToken ||
+        prev.allowInsecureLanHttp != next.allowInsecureLanHttp;
+    if (changed) _activeRemoteAttempts.clear();
+    _activeServerConfig = next;
+    _activeServerValidation = validation;
+    if (changed || forceRefresh) _remoteRefreshEpoch.value++;
+  }
+
+  static ({String url, Map<String, String>? headers, bool authed})?
+  _resolveRemoteMedia(String trimmedUrl, String serverBaseUrl) {
+    if (trimmedUrl.startsWith('/uploads/')) {
+      final basename = trimmedUrl.substring('/uploads/'.length);
+      final base = serverBaseUrl.trim();
+      if (!isSafeUploadBasename(basename) || base.isEmpty) return null;
+
+      final active = _activeServerValidation;
+      if (active != null && _activeServerConfig.isConfigured) {
+        final candidate = validateServerUrl(
+          base,
+          allowInsecureLanHttp: _activeServerConfig.allowInsecureLanHttp,
+        );
+        if (candidate.isAllowed &&
+            candidate.canonicalKey == active.canonicalKey) {
+          return (
+            url: '${active.normalizedBaseUrl}$trimmedUrl',
+            headers: {
+              'Authorization': 'Bearer ${_activeServerConfig.apiToken}',
+            },
+            authed: true,
+          );
+        }
+      }
+
+      // Other origins never receive Authorization; unconfirmed/public HTTP is rejected.
+      final fallback = validateServerUrl(base, allowInsecureLanHttp: false);
+      if (!fallback.isAllowed) return null;
+      return (
+        url: '${fallback.normalizedBaseUrl}$trimmedUrl',
+        headers: null,
+        authed: false,
+      );
+    }
+
+    final uri = Uri.tryParse(trimmedUrl);
+    if (uri != null &&
+        uri.scheme.toLowerCase() == 'https' &&
+        uri.host.isNotEmpty &&
+        uri.userInfo.isEmpty) {
+      return (url: trimmedUrl, headers: null, authed: false);
+    }
+    return null;
+  }
 
   const ProductPhotoStage({
     super.key,
@@ -66,69 +265,786 @@ class ProductPhotoStage extends StatelessWidget {
     this.serverBaseUrl = '',
     this.fit = BoxFit.cover,
     this.borderRadius = BorderRadius.zero,
+    this.category = '',
+    this.fallbackLabel,
+    this.compact = false,
   });
 
   final String imageUrl;
   final String serverBaseUrl;
   final BoxFit fit;
   final BorderRadius borderRadius;
+  final String category;
+  final String? fallbackLabel;
+  final bool compact;
+
+  /// Returns true when [imageUrl] resolves to a concrete loadable image source.
+  static bool hasPhotoSource(String imageUrl, {String serverBaseUrl = ''}) {
+    final trimmed = imageUrl.trim();
+    if (trimmed.isEmpty) return false;
+    if (trimmed.startsWith('asset:') && trimmed.length > 6) return true;
+    if (trimmed.startsWith('file:') && trimmed.length > 5) return true;
+    return _resolveRemoteMedia(trimmed, serverBaseUrl) != null;
+  }
+
+  static _ScopedRemoteImageProvider _resolveRemoteProvider(
+    ({String url, Map<String, String>? headers, bool authed}) resolved,
+    int epoch,
+  ) {
+    final id = (url: resolved.url, authed: resolved.authed);
+    final cache = PaintingBinding.instance.imageCache;
+    final previous = _activeRemoteAttempts[id];
+    var attempt = epoch;
+    if (previous != null && previous != epoch) {
+      final key = _ScopedRemoteImageProvider(
+        url: resolved.url,
+        authed: resolved.authed,
+        attempt: previous,
+      );
+      final status = cache.statusForKey(key);
+      if (status.keepAlive || (status.live && !status.pending)) {
+        attempt = previous;
+      } else {
+        cache.evict(key);
+      }
+    } else if (previous == null && _activeRemoteAttempts.length >= 512) {
+      _activeRemoteAttempts.remove(_activeRemoteAttempts.keys.first);
+    }
+    _activeRemoteAttempts[id] = attempt;
+    return _ScopedRemoteImageProvider(
+      url: resolved.url,
+      authed: resolved.authed,
+      attempt: attempt,
+      headers: resolved.headers,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final c = context.g;
-    Widget content;
+    final trimmed = imageUrl.trim();
+    final isRemote =
+        trimmed.startsWith('/uploads/') ||
+        trimmed.toLowerCase().startsWith('https://');
 
-    if (imageUrl.startsWith('asset:')) {
+    if (isRemote) {
+      // Rebuild remote images on sync refresh epoch so failed or stuck in-flight
+      // loads retry with a fresh scoped attempt while already-cached successes
+      // reuse Flutter's ImageCache without raw secrets in URLs or widget keys.
+      return ClipRRect(
+        borderRadius: borderRadius,
+        child: ValueListenableBuilder<int>(
+          valueListenable: _remoteRefreshEpoch,
+          builder: (_, epoch, _) {
+            final r = _resolveRemoteMedia(trimmed, serverBaseUrl);
+            final fallbackSurface = categoryFallbackStyleFor(
+              category,
+              c,
+            ).surface;
+            if (r == null) {
+              return ColoredBox(color: fallbackSurface, child: _placeholder());
+            }
+            final provider = _resolveRemoteProvider(r, epoch);
+            return ColoredBox(
+              color: fallbackSurface,
+              child: Image(
+                key: ValueKey<String>(
+                  'remote:${r.url.hashCode}#${r.authed ? 1 : 0}#${provider.attempt}',
+                ),
+                image: provider,
+                fit: fit,
+                frameBuilder: (_, child, frame, wasSynchronouslyLoaded) {
+                  if (wasSynchronouslyLoaded || frame != null) {
+                    return ColoredBox(color: c.photoStage, child: child);
+                  }
+                  return _placeholder();
+                },
+                errorBuilder: (_, _, _) => _placeholder(),
+              ),
+            );
+          },
+        ),
+      );
+    }
+
+    final Widget content;
+    final bool hasSource;
+    if (trimmed.startsWith('asset:') && trimmed.length > 6) {
+      hasSource = true;
       content = Image.asset(
-        imageUrl.substring(6),
+        trimmed.substring(6),
         fit: fit,
-        errorBuilder: (_, _, _) => _placeholder(c),
+        errorBuilder: (_, _, _) => _placeholder(),
       );
-    } else if (imageUrl.startsWith('file:')) {
+    } else if (trimmed.startsWith('file:') && trimmed.length > 5) {
+      hasSource = true;
       content = Image.file(
-        File(imageUrl.substring(5)),
+        File(trimmed.substring(5)),
         fit: fit,
-        errorBuilder: (_, _, _) => _placeholder(c),
-      );
-    } else if (imageUrl.startsWith('http://') || imageUrl.startsWith('https://')) {
-      content = Image.network(
-        imageUrl,
-        fit: fit,
-        errorBuilder: (_, _, _) => _placeholder(c),
-      );
-    } else if (imageUrl.startsWith('/uploads/') && serverBaseUrl.isNotEmpty) {
-      final base = serverBaseUrl.endsWith('/')
-          ? serverBaseUrl.substring(0, serverBaseUrl.length - 1)
-          : serverBaseUrl;
-      final token = activeApiToken.trim();
-      content = Image.network(
-        '$base$imageUrl',
-        headers: token.isNotEmpty ? {'Authorization': 'Bearer $token'} : null,
-        fit: fit,
-        errorBuilder: (_, _, _) => _placeholder(c),
+        errorBuilder: (_, _, _) => _placeholder(),
       );
     } else {
-      content = _placeholder(c);
+      hasSource = false;
+      content = _placeholder();
     }
 
     return ClipRRect(
       borderRadius: borderRadius,
       child: ColoredBox(
-        color: c.photoStage,
+        color: hasSource
+            ? c.photoStage
+            : categoryFallbackStyleFor(category, c).surface,
         child: content,
       ),
     );
   }
 
-  Widget _placeholder(DuwuColors c) {
-    return Center(
-      child: Icon(
-        Icons.inventory_2_outlined,
-        size: 28,
-        color: c.inkTertiary.withValues(alpha: 0.6),
+  Widget _placeholder() {
+    return _CategoryFallbackArtwork(
+      category: category,
+      compact: compact,
+      label: fallbackLabel,
+    );
+  }
+}
+
+/// Attempt-scoped remote image provider that isolates retries in [ImageCache]
+/// without mutating request URLs or embedding raw tokens in cache keys.
+@immutable
+class _ScopedRemoteImageProvider
+    extends ImageProvider<_ScopedRemoteImageProvider> {
+  const _ScopedRemoteImageProvider({
+    required this.url,
+    required this.authed,
+    required this.attempt,
+    this.headers,
+  });
+
+  final String url;
+  final bool authed;
+  final int attempt;
+  final Map<String, String>? headers;
+
+  // Server upload cap is 10 MiB; allow headroom up to 16 MiB after expansion.
+  static const int _maxResponseBytes = 16 * 1024 * 1024;
+  static const int _maxPublicRedirects = 3;
+  static const int _maxDecodeDimension = 2048;
+  static const Duration _connectTimeout = Duration(seconds: 10);
+  static const Duration _requestDeadline = Duration(seconds: 20);
+
+  static final HttpClient _sharedHttpClient = HttpClient()
+    ..autoUncompress = false
+    ..connectionTimeout = _connectTimeout;
+
+  static HttpClient get _httpClient {
+    HttpClient? client;
+    assert(() {
+      if (debugNetworkImageHttpClientProvider != null) {
+        client = debugNetworkImageHttpClientProvider!();
+      }
+      return true;
+    }());
+    return client ?? _sharedHttpClient;
+  }
+
+  static bool _isRedirectStatus(int statusCode) {
+    return statusCode == HttpStatus.movedPermanently ||
+        statusCode == HttpStatus.found ||
+        statusCode == HttpStatus.seeOther ||
+        statusCode == HttpStatus.temporaryRedirect ||
+        statusCode == HttpStatus.permanentRedirect;
+  }
+
+  static Duration _remainingDeadline(Stopwatch stopwatch, String origin) {
+    final remaining = _requestDeadline - stopwatch.elapsed;
+    if (remaining <= Duration.zero) {
+      throw _RemoteImageException('图片加载超时', origin: origin);
+    }
+    return remaining;
+  }
+
+  static void _abortRequestSafely(HttpClientRequest request) {
+    try {
+      request.abort();
+    } catch (_) {
+      // Test fakes may not implement abort().
+    }
+  }
+
+  static void _discardResponse(HttpClientResponse response) {
+    final sub = response.listen(
+      (_) {},
+      onError: (Object _) {},
+      cancelOnError: true,
+    );
+    unawaited(sub.cancel().catchError((Object _) {}));
+  }
+
+  static Future<Uint8List> _readResponseBounded(
+    HttpClientResponse response, {
+    required Duration timeout,
+    required int maxBytes,
+    required String origin,
+    required StreamController<ImageChunkEvent> chunkEvents,
+  }) async {
+    final contentLength = response.contentLength;
+    if (contentLength > maxBytes) {
+      _discardResponse(response);
+      throw _RemoteImageException('图片体积超过限制', origin: origin);
+    }
+    if (timeout <= Duration.zero) {
+      _discardResponse(response);
+      throw _RemoteImageException('图片加载超时', origin: origin);
+    }
+
+    final isCompressed =
+        response.compressionState ==
+        HttpClientResponseCompressionState.compressed;
+    final expectedTotalBytes = !isCompressed && contentLength >= 0
+        ? contentLength
+        : null;
+
+    final builder = BytesBuilder(copy: false);
+    final completer = Completer<Uint8List>();
+    StreamSubscription<List<int>>? sub;
+    Timer? timer;
+    var wireBytes = 0;
+    var expandedBytes = 0;
+    var settled = false;
+    var shouldCancel = false;
+
+    void fail(Object error) {
+      if (settled) return;
+      settled = true;
+      timer?.cancel();
+      builder.clear();
+      final currentSub = sub;
+      if (currentSub != null) {
+        unawaited(currentSub.cancel().catchError((Object _) {}));
+      } else {
+        shouldCancel = true;
+      }
+      completer.completeError(error);
+    }
+
+    void succeed() {
+      if (settled) return;
+      settled = true;
+      timer?.cancel();
+      completer.complete(builder.takeBytes());
+    }
+
+    void appendExpanded(List<int> chunk) {
+      if (settled || chunk.isEmpty) return;
+      expandedBytes += chunk.length;
+      if (expandedBytes > maxBytes) {
+        fail(_RemoteImageException('图片体积超过限制', origin: origin));
+        throw const _AbortReadSignal();
+      }
+      builder.add(chunk);
+      if (!chunkEvents.isClosed) {
+        chunkEvents.add(
+          ImageChunkEvent(
+            cumulativeBytesLoaded: expandedBytes,
+            expectedTotalBytes: expectedTotalBytes,
+          ),
+        );
+      }
+    }
+
+    final Sink<List<int>>? gzipInputSink = isCompressed
+        ? gzip.decoder.startChunkedConversion(_CallbackByteSink(appendExpanded))
+        : null;
+
+    timer = Timer(timeout, () {
+      fail(_RemoteImageException('图片加载超时', origin: origin));
+    });
+
+    sub = response.listen(
+      (List<int> chunk) {
+        if (settled || chunk.isEmpty) return;
+        wireBytes += chunk.length;
+        if (wireBytes > maxBytes) {
+          fail(_RemoteImageException('图片体积超过限制', origin: origin));
+          return;
+        }
+        if (gzipInputSink != null) {
+          try {
+            gzipInputSink.add(chunk);
+          } on _AbortReadSignal {
+            return;
+          } catch (_) {
+            fail(_RemoteImageException('图片解压失败', origin: origin));
+          }
+          return;
+        }
+        try {
+          appendExpanded(chunk);
+        } on _AbortReadSignal {
+          return;
+        }
+      },
+      onError: (Object error, StackTrace _) {
+        fail(_wrapError(error, origin));
+      },
+      onDone: () {
+        if (settled) return;
+        if (gzipInputSink != null) {
+          try {
+            gzipInputSink.close();
+          } on _AbortReadSignal {
+            return;
+          } catch (_) {
+            fail(_RemoteImageException('图片解压失败', origin: origin));
+            return;
+          }
+        }
+        if (settled) return;
+        succeed();
+      },
+      cancelOnError: true,
+    );
+
+    if (shouldCancel) {
+      unawaited(sub.cancel().catchError((Object _) {}));
+    }
+    return completer.future;
+  }
+
+  static ui.TargetImageSize _targetImageSize(
+    int intrinsicWidth,
+    int intrinsicHeight,
+  ) {
+    if (intrinsicWidth <= 0 || intrinsicHeight <= 0) {
+      return const ui.TargetImageSize();
+    }
+    if (intrinsicWidth <= _maxDecodeDimension &&
+        intrinsicHeight <= _maxDecodeDimension) {
+      return const ui.TargetImageSize();
+    }
+    // Constrain only the longer side so the engine preserves aspect ratio.
+    if (intrinsicWidth >= intrinsicHeight) {
+      return const ui.TargetImageSize(width: _maxDecodeDimension);
+    }
+    return const ui.TargetImageSize(height: _maxDecodeDimension);
+  }
+
+  static _RemoteImageException _wrapError(Object error, String origin) {
+    if (error is _RemoteImageException) return error;
+    if (error is TimeoutException) {
+      return _RemoteImageException('图片加载超时', origin: origin);
+    }
+    if (error is SocketException) {
+      return _RemoteImageException('网络连接失败', origin: origin);
+    }
+    if (error is TlsException) {
+      return _RemoteImageException('安全连接失败', origin: origin);
+    }
+    if (error is HttpException) {
+      return _RemoteImageException('HTTP 请求失败', origin: origin);
+    }
+    if (error is FormatException) {
+      return _RemoteImageException('图片数据无效', origin: origin);
+    }
+    return _RemoteImageException('图片加载失败', origin: origin);
+  }
+
+  Future<HttpClientResponse> _openResponse(
+    _ScopedRemoteImageProvider key, {
+    required HttpClient client,
+    required Stopwatch stopwatch,
+    required String origin,
+  }) async {
+    final initialUri = Uri.tryParse(key.url);
+    if (initialUri == null ||
+        !initialUri.hasScheme ||
+        initialUri.host.isEmpty) {
+      throw _RemoteImageException('图片地址无效', origin: origin);
+    }
+
+    var currentUri = initialUri;
+    var redirectsFollowed = 0;
+
+    while (true) {
+      final connectTimeout = _remainingDeadline(stopwatch, origin);
+      final requestFuture = client.getUrl(currentUri);
+      final HttpClientRequest request;
+      try {
+        request = await requestFuture.timeout(connectTimeout);
+      } catch (_) {
+        unawaited(
+          requestFuture.then<void>(_abortRequestSafely, onError: (Object _) {}),
+        );
+        rethrow;
+      }
+
+      final HttpClientResponse response;
+      try {
+        request.followRedirects = false;
+        if (key.authed && redirectsFollowed == 0) {
+          key.headers?.forEach((String name, String value) {
+            request.headers.add(name, value);
+          });
+        }
+        final headerTimeout = _remainingDeadline(stopwatch, origin);
+        final responseFuture = request.close();
+        try {
+          response = await responseFuture.timeout(headerTimeout);
+        } catch (_) {
+          unawaited(
+            responseFuture.then<void>(_discardResponse, onError: (Object _) {}),
+          );
+          rethrow;
+        }
+      } catch (_) {
+        _abortRequestSafely(request);
+        rethrow;
+      }
+
+      if (!_isRedirectStatus(response.statusCode)) {
+        return response;
+      }
+
+      _discardResponse(response);
+      if (key.authed) {
+        throw _RemoteImageException('不允许认证图片重定向', origin: origin);
+      }
+      if (redirectsFollowed >= _maxPublicRedirects) {
+        throw _RemoteImageException('图片重定向次数过多', origin: origin);
+      }
+      final location = response.headers
+          .value(HttpHeaders.locationHeader)
+          ?.trim();
+      if (location == null || location.isEmpty) {
+        throw _RemoteImageException('图片重定向无效', origin: origin);
+      }
+      final parsedLocation = Uri.tryParse(location);
+      if (parsedLocation == null) {
+        throw _RemoteImageException('图片重定向无效', origin: origin);
+      }
+      final nextUri = currentUri.resolveUri(parsedLocation);
+      if (nextUri.scheme.toLowerCase() != 'https' ||
+          nextUri.host.isEmpty ||
+          nextUri.userInfo.isNotEmpty) {
+        throw _RemoteImageException('不允许不安全的图片重定向', origin: origin);
+      }
+      currentUri = nextUri;
+      redirectsFollowed++;
+    }
+  }
+
+  @override
+  Future<_ScopedRemoteImageProvider> obtainKey(
+    ImageConfiguration configuration,
+  ) {
+    return SynchronousFuture<_ScopedRemoteImageProvider>(this);
+  }
+
+  @override
+  ImageStreamCompleter loadImage(
+    _ScopedRemoteImageProvider key,
+    ImageDecoderCallback decode,
+  ) {
+    final chunkEvents = StreamController<ImageChunkEvent>();
+    final completer = MultiFrameImageStreamCompleter(
+      codec: _loadAsync(key, chunkEvents, decode: decode),
+      chunkEvents: chunkEvents.stream,
+      scale: 1.0,
+      debugLabel: resolvedLabel,
+    );
+    // Keep a one-shot listener attached so a superseded in-flight request that
+    // fails late after widget unmount/eviction cannot surface an unhandled error.
+    late final ImageStreamListener guardListener;
+    guardListener = ImageStreamListener(
+      (ImageInfo info, bool synchronousCall) {
+        info.dispose();
+        completer.removeListener(guardListener);
+      },
+      onError: (Object exception, StackTrace? stackTrace) {
+        completer.removeListener(guardListener);
+      },
+    );
+    completer.addListener(guardListener);
+    return completer;
+  }
+
+  Future<ui.Codec> _loadAsync(
+    _ScopedRemoteImageProvider key,
+    StreamController<ImageChunkEvent> chunkEvents, {
+    required ImageDecoderCallback decode,
+  }) async {
+    final origin = resolvedLabel;
+    final stopwatch = Stopwatch()..start();
+    try {
+      assert(key == this);
+      final response = await _openResponse(
+        key,
+        client: _httpClient,
+        stopwatch: stopwatch,
+        origin: origin,
+      );
+      if (response.statusCode != HttpStatus.ok) {
+        _discardResponse(response);
+        throw _RemoteImageException(
+          'HTTP ${response.statusCode}',
+          origin: origin,
+        );
+      }
+
+      final bytes = await _readResponseBounded(
+        response,
+        timeout: _remainingDeadline(stopwatch, origin),
+        maxBytes: _maxResponseBytes,
+        origin: origin,
+        chunkEvents: chunkEvents,
+      );
+      if (bytes.isEmpty) {
+        throw _RemoteImageException('图片内容为空', origin: origin);
+      }
+      final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+      return decode(buffer, getTargetSize: _targetImageSize);
+    } catch (e) {
+      // Evict only this scoped attempt key so a late failure on an obsolete
+      // request can never evict a newer attempt's cached image.
+      scheduleMicrotask(() {
+        PaintingBinding.instance.imageCache.evict(key);
+      });
+      throw _wrapError(e, origin);
+    } finally {
+      unawaited(chunkEvents.close());
+    }
+  }
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is _ScopedRemoteImageProvider &&
+        other.url == url &&
+        other.authed == authed &&
+        other.attempt == attempt;
+  }
+
+  @override
+  int get hashCode => Object.hash(url, authed, attempt);
+
+  String get resolvedLabel {
+    final uri = Uri.tryParse(url);
+    if (uri != null &&
+        (uri.isScheme('http') || uri.isScheme('https')) &&
+        uri.host.isNotEmpty) {
+      return uri.origin;
+    }
+    return 'remote-image';
+  }
+
+  @override
+  String toString() =>
+      '${objectRuntimeType(this, '_ScopedRemoteImageProvider')}($resolvedLabel, authed: $authed, attempt: $attempt)';
+}
+
+/// Sanitized remote image failure carrying only origin and reason (never paths,
+/// queries, or credentials).
+class _RemoteImageException implements Exception {
+  const _RemoteImageException(this.message, {required this.origin});
+
+  final String message;
+  final String origin;
+
+  @override
+  String toString() => 'RemoteImageException($origin): $message';
+}
+
+/// Internal sentinel used to stop chunked gzip decompression immediately when
+/// the expanded byte limit is exceeded.
+class _AbortReadSignal {
+  const _AbortReadSignal();
+}
+
+/// Lightweight [Sink] adapter forwarding decoded byte chunks to a callback.
+class _CallbackByteSink implements Sink<List<int>> {
+  const _CallbackByteSink(this._onAdd);
+
+  final void Function(List<int> chunk) _onAdd;
+
+  @override
+  void add(List<int> data) => _onAdd(data);
+
+  @override
+  void close() {}
+}
+
+class _CategoryFallbackArtwork extends StatelessWidget {
+  const _CategoryFallbackArtwork({
+    required this.category,
+    required this.compact,
+    this.label,
+  });
+
+  final String category;
+  final bool compact;
+  final String? label;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.g;
+    final style = categoryFallbackStyleFor(category, c);
+    final caption = (label ?? category).trim();
+
+    return ColoredBox(
+      color: style.surface,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final hasBoundedW = constraints.hasBoundedWidth;
+          final hasBoundedH = constraints.hasBoundedHeight;
+          final w = hasBoundedW ? constraints.maxWidth : 120.0;
+          final h = hasBoundedH ? constraints.maxHeight : 120.0;
+          final minSide = math.min(w, h);
+          final isTiny = compact || minSide <= 68;
+
+          final Widget inner;
+          if (isTiny) {
+            final iconSize = (minSide * 0.42).clamp(18.0, 26.0);
+            inner = Center(
+              child: Icon(style.icon, size: iconSize, color: style.iconColor),
+            );
+          } else {
+            final badgeSize = (minSide * 0.42).clamp(44.0, 62.0);
+            final iconSize = (badgeSize * 0.48).clamp(22.0, 30.0);
+            final scaledCaptionHeight =
+                MediaQuery.textScalerOf(context).scale(11.5) * 1.6;
+            final showCaption =
+                caption.isNotEmpty &&
+                w >= 96 &&
+                h >= badgeSize + scaledCaptionHeight + 26;
+
+            inner = Center(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 8,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: badgeSize,
+                      height: badgeSize,
+                      decoration: BoxDecoration(
+                        color: style.badgeSurface,
+                        borderRadius: BorderRadius.circular(badgeSize * 0.30),
+                        border: Border.all(color: style.accentLine, width: 0.7),
+                      ),
+                      alignment: Alignment.center,
+                      child: Icon(
+                        style.icon,
+                        size: iconSize,
+                        color: style.iconColor,
+                      ),
+                    ),
+                    if (showCaption) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        caption,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w500,
+                          letterSpacing: 0.2,
+                          color: c.inkTertiary,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            );
+          }
+
+          final content = Stack(
+            alignment: Alignment.center,
+            children: [
+              Positioned.fill(
+                child: CustomPaint(
+                  painter: _ArchivalMotifPainter(
+                    lineColor: style.accentLine,
+                    compact: isTiny,
+                  ),
+                ),
+              ),
+              inner,
+            ],
+          );
+
+          if (!hasBoundedW || !hasBoundedH) {
+            return SizedBox(width: w, height: h, child: content);
+          }
+          return SizedBox.expand(child: content);
+        },
       ),
     );
   }
+}
+
+/// Subtle archival corner ticks painted on empty photo fallback surfaces.
+class _ArchivalMotifPainter extends CustomPainter {
+  const _ArchivalMotifPainter({required this.lineColor, required this.compact});
+
+  final Color lineColor;
+  final bool compact;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.width < 32 || size.height < 32) return;
+    final paint = Paint()
+      ..color = lineColor
+      ..strokeWidth = 0.8
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round;
+
+    if (compact) {
+      final inset = math.min(size.width, size.height) * 0.14;
+      final r = math.max(4.0, math.min(size.width, size.height) * 0.16);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromLTWH(
+            inset,
+            inset,
+            size.width - inset * 2,
+            size.height - inset * 2,
+          ),
+          Radius.circular(r),
+        ),
+        paint,
+      );
+      return;
+    }
+
+    // Minimalist archival viewfinder corner brackets
+    final margin = math.min(size.width, size.height) * 0.11;
+    final arm = (math.min(size.width, size.height) * 0.08).clamp(7.0, 13.0);
+    final left = margin;
+    final top = margin;
+    final right = size.width - margin;
+    final bottom = size.height - margin;
+
+    // Top-left
+    canvas.drawLine(Offset(left, top + arm), Offset(left, top), paint);
+    canvas.drawLine(Offset(left, top), Offset(left + arm, top), paint);
+    // Top-right
+    canvas.drawLine(Offset(right - arm, top), Offset(right, top), paint);
+    canvas.drawLine(Offset(right, top), Offset(right, top + arm), paint);
+    // Bottom-left
+    canvas.drawLine(Offset(left, bottom - arm), Offset(left, bottom), paint);
+    canvas.drawLine(Offset(left, bottom), Offset(left + arm, bottom), paint);
+    // Bottom-right
+    canvas.drawLine(Offset(right - arm, bottom), Offset(right, bottom), paint);
+    canvas.drawLine(Offset(right, bottom), Offset(right, bottom - arm), paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _ArchivalMotifPainter old) =>
+      old.lineColor != lineColor || old.compact != compact;
 }
 
 /// Minimalist 1.6px depreciation curve painter (no loud gradients or grids).
@@ -187,7 +1103,10 @@ class _CostSparklinePainter extends CustomPainter {
     const steps = 16;
     final minDay = math.max(1, (heldDays * 0.1).floor());
     final values = List<double>.generate(steps + 1, (i) {
-      final d = math.max(1, (minDay + (heldDays - minDay) * (i / steps)).round());
+      final d = math.max(
+        1,
+        (minDay + (heldDays - minDay) * (i / steps)).round(),
+      );
       return netCost / d;
     });
 
@@ -245,18 +1164,29 @@ class SpecRow extends StatelessWidget {
     final c = context.g;
     final row = Container(
       decoration: showDivider
-          ? BoxDecoration(border: Border(top: BorderSide(color: c.hairline, width: 0.6)))
+          ? BoxDecoration(
+              border: Border(top: BorderSide(color: c.hairline, width: 0.6)),
+            )
           : null,
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(label, style: TextStyle(fontSize: 13.5, color: c.inkTertiary)),
+          Flexible(
+            flex: 2,
+            child: Text(
+              label,
+              style: TextStyle(fontSize: 13.5, color: c.inkSecondary),
+            ),
+          ),
           const SizedBox(width: 16),
           Expanded(
+            flex: 3,
             child: Text(
               actionLabel != null ? '$value  ·  $actionLabel' : value,
               textAlign: TextAlign.right,
               overflow: TextOverflow.ellipsis,
+              maxLines: 2,
               style: TextStyle(
                 fontSize: 13.5,
                 color: valueColor ?? c.ink,
@@ -319,10 +1249,26 @@ class LiquidGlassSurface extends StatelessWidget {
   // ~1.35x saturation boost so colors refracting behind the glass stay vivid
   // rather than turning muddy gray.
   static const List<double> _saturationMatrix = <double>[
-    1.275, -0.250, -0.025, 0, 0,
-    -0.075, 1.100, -0.025, 0, 0,
-    -0.075, -0.250, 1.325, 0, 0,
-    0, 0, 0, 1, 0,
+    1.275,
+    -0.250,
+    -0.025,
+    0,
+    0,
+    -0.075,
+    1.100,
+    -0.025,
+    0,
+    0,
+    -0.075,
+    -0.250,
+    1.325,
+    0,
+    0,
+    0,
+    0,
+    0,
+    1,
+    0,
   ];
 
   @override
@@ -407,22 +1353,27 @@ class _LiquidGlassOuterShadowPainter extends CustomPainter {
     canvas.save();
     // Clip out the interior of the glass so shadows fall ONLY outside the rim
     final outerBounds = Path()..addRect(rect.inflate(48));
-    final outsideOnly =
-        Path.combine(PathOperation.difference, outerBounds, shape);
+    final outsideOnly = Path.combine(
+      PathOperation.difference,
+      outerBounds,
+      shape,
+    );
     canvas.clipPath(outsideOnly);
 
     canvas.drawPath(
       shape.shift(Offset(0, dark ? 5 : 6)),
       Paint()
-        ..color = (dark ? Colors.black : const Color(0xFF141B19))
-            .withValues(alpha: dark ? 0.34 : 0.11)
+        ..color = (dark ? Colors.black : const Color(0xFF141B19)).withValues(
+          alpha: dark ? 0.34 : 0.11,
+        )
         ..maskFilter = MaskFilter.blur(BlurStyle.normal, dark ? 12 : 13),
     );
     canvas.drawPath(
       shape.shift(const Offset(0, 2)),
       Paint()
-        ..color = (dark ? Colors.black : const Color(0xFF141B19))
-            .withValues(alpha: dark ? 0.22 : 0.06)
+        ..color = (dark ? Colors.black : const Color(0xFF141B19)).withValues(
+          alpha: dark ? 0.22 : 0.06,
+        )
         ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3),
     );
     canvas.restore();
@@ -454,11 +1405,7 @@ class _LiquidGlassUnderGlowPainter extends CustomPainter {
           ..shader = const LinearGradient(
             begin: Alignment.topLeft,
             end: Alignment.bottomRight,
-            colors: [
-              Color(0x0BFFFFFF),
-              Colors.transparent,
-              Color(0x06D4E4FF),
-            ],
+            colors: [Color(0x0BFFFFFF), Colors.transparent, Color(0x06D4E4FF)],
             stops: [0.0, 0.42, 1.0],
           ).createShader(rect),
       );
@@ -472,15 +1419,15 @@ class _LiquidGlassUnderGlowPainter extends CustomPainter {
         ..shader = const LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [
-            Color(0x1ADDF0EC),
-            Colors.transparent,
-            Color(0x16D8E6F8),
-          ],
+          colors: [Color(0x1ADDF0EC), Colors.transparent, Color(0x16D8E6F8)],
         ).createShader(rect),
     );
-    final bottomGlow =
-        Rect.fromLTWH(0, size.height * 0.72, size.width, size.height * 0.28);
+    final bottomGlow = Rect.fromLTWH(
+      0,
+      size.height * 0.72,
+      size.width,
+      size.height * 0.28,
+    );
     canvas.drawRect(
       bottomGlow,
       Paint()
@@ -713,11 +1660,7 @@ class _LiquidGlassAddButtonState extends State<LiquidGlassAddButton> {
                     turns: widget.isOpen ? 0.125 : 0.0, // 45 deg
                     duration: const Duration(milliseconds: 300),
                     curve: Curves.easeOutBack,
-                    child: Icon(
-                      Icons.add_rounded,
-                      size: 25,
-                      color: c.ink,
-                    ),
+                    child: Icon(Icons.add_rounded, size: 25, color: c.ink),
                   ),
                 ),
               ),
@@ -796,8 +1739,7 @@ class _LiquidGlassSpeedDialOverlayState
         if (v <= 0.001 && !widget.isOpen) {
           return const IgnorePointer(child: SizedBox.shrink());
         }
-        final scrimAlpha =
-            (v * (c.isDark ? 0.58 : 0.68)).clamp(0.0, 0.72);
+        final scrimAlpha = (v * (c.isDark ? 0.58 : 0.68)).clamp(0.0, 0.72);
         final blur = (v * (c.isDark ? 10.0 : 6.0)).clamp(0.0, 10.0);
 
         return SizedBox.expand(
@@ -812,8 +1754,9 @@ class _LiquidGlassSpeedDialOverlayState
                     child: BackdropFilter(
                       filter: ui.ImageFilter.blur(sigmaX: blur, sigmaY: blur),
                       child: ColoredBox(
-                        color: (c.isDark ? Colors.black : c.canvas)
-                            .withValues(alpha: scrimAlpha),
+                        color: (c.isDark ? Colors.black : c.canvas).withValues(
+                          alpha: scrimAlpha,
+                        ),
                       ),
                     ),
                   ),
@@ -859,8 +1802,10 @@ class _LiquidGlassSpeedDialOverlayState
     final t = Curves.easeOutBack.transform(
       ((_ctrl.value - start) / (end - start)).clamp(0.0, 1.0),
     );
-    final opacity =
-        ((_ctrl.value - start) / ((end - start) * 0.65)).clamp(0.0, 1.0);
+    final opacity = ((_ctrl.value - start) / ((end - start) * 0.65)).clamp(
+      0.0,
+      1.0,
+    );
 
     return Padding(
       padding: const EdgeInsets.only(top: 10),
@@ -887,10 +1832,7 @@ class _LiquidGlassSpeedDialOverlayState
 }
 
 class _LiquidGlassActionPill extends StatefulWidget {
-  const _LiquidGlassActionPill({
-    required this.item,
-    required this.onTap,
-  });
+  const _LiquidGlassActionPill({required this.item, required this.onTap});
 
   final LiquidGlassActionItem item;
   final VoidCallback onTap;
@@ -931,8 +1873,8 @@ class _LiquidGlassActionPillState extends State<_LiquidGlassActionPill> {
                   color: item.primary
                       ? c.actionBg
                       : (c.isDark
-                          ? Colors.white.withValues(alpha: 0.09)
-                          : c.surfaceSubtle),
+                            ? Colors.white.withValues(alpha: 0.09)
+                            : c.surfaceSubtle),
                   borderRadius: BorderRadius.circular(11),
                   border: !item.primary && c.isDark
                       ? Border.all(

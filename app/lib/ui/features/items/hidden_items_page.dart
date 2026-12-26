@@ -131,14 +131,14 @@ class _HiddenItemsPageState extends State<HiddenItemsPage> {
       ),
       LiquidGlassActionItem(
         icon: Icons.photo_library_outlined,
-        label: '相册图片识别',
-        subtitle: '选图自动识物',
+        label: '从相册选图',
+        subtitle: '先预览，可选 AI 识物',
         onTap: () => _pickAndAddHidden(ImageSource.gallery),
       ),
       LiquidGlassActionItem(
         icon: Icons.photo_camera_outlined,
-        label: '拍照识物手绘',
-        subtitle: '一键生成手绘贴纸',
+        label: '拍照添加',
+        subtitle: '先预览，可生成手绘贴纸',
         primary: true,
         onTap: () => _pickAndAddHidden(ImageSource.camera),
       ),

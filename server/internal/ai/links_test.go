@@ -4,13 +4,51 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/duwu/server/internal/ai"
 )
+
+type fixtureRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f fixtureRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+// newFixtureClient returns an http.Client restricted to the given in-process
+// httptest fixture servers so tests never touch external networks.
+func newFixtureClient(servers ...*httptest.Server) *http.Client {
+	allowed := make(map[string]http.RoundTripper, len(servers))
+	for _, srv := range servers {
+		if srv == nil {
+			continue
+		}
+		if u, err := url.Parse(srv.URL); err == nil {
+			rt := srv.Client().Transport
+			if rt == nil {
+				rt = http.DefaultTransport
+			}
+			allowed[u.Host] = rt
+		}
+	}
+	return &http.Client{
+		Timeout: 6 * time.Second,
+		Transport: fixtureRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			rt, ok := allowed[req.URL.Host]
+			if !ok {
+				return nil, fmt.Errorf("fixture client blocked unexpected host %q", req.URL.Host)
+			}
+			return rt.RoundTrip(req)
+		}),
+	}
+}
 
 func TestParseEcommerceLinkShareCopyAndSticker(t *testing.T) {
 	fakeJpeg := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46}
@@ -67,6 +105,7 @@ func TestParseEcommerceLinkShareCopyAndSticker(t *testing.T) {
 	defer aiSrv.Close()
 
 	svc := ai.NewService(t.TempDir(), t.TempDir())
+	svc.SetOutboundClientForTest(newFixtureClient(pageSrv))
 	_, _ = svc.SaveConfig(ai.Config{APIKey: "AIzaTestKey123456", BaseURL: aiSrv.URL})
 
 	shareCopy := "【闲鱼】" + pageSrv.URL + " 「出99新富士X100VI银色 国行在保 11390」 点击链接直接打开"
@@ -112,6 +151,7 @@ func TestParseEcommerceLinkDewuAndDouyinMall(t *testing.T) {
 	defer aiSrv.Close()
 
 	svc := ai.NewService(t.TempDir(), t.TempDir())
+	svc.SetOutboundClientForTest(newFixtureClient(pageSrv))
 	_, _ = svc.SaveConfig(ai.Config{APIKey: "AIzaTestKey123456", BaseURL: aiSrv.URL})
 
 	res, err := svc.ParseEcommerceLink(context.Background(), "【得物App】"+pageSrv.URL+" 点击查看 Nike Dunk Low", false)
@@ -186,6 +226,7 @@ func TestParseEcommerceLinkXiaohongshuCSRShellAndGrounding(t *testing.T) {
 	defer aiSrv.Close()
 
 	svc := ai.NewService(t.TempDir(), t.TempDir())
+	svc.SetOutboundClientForTest(newFixtureClient(pageSrv))
 	_, _ = svc.SaveConfig(ai.Config{APIKey: "AIzaTestKey123456", BaseURL: aiSrv.URL})
 
 	shareCopy := "【小红书】MVT运动速干长袖 😆 38xkyiZe78L 😆 " + pageSrv.URL + " 点击链接或者复制本条信息打开【小红书app】查看 CZ3581"
@@ -314,6 +355,7 @@ func TestParseEcommerceLinkShareCopyCluesAndJSONLD(t *testing.T) {
 	defer aiSrv.Close()
 
 	svc := ai.NewService(t.TempDir(), t.TempDir())
+	svc.SetOutboundClientForTest(newFixtureClient(ldPage))
 	_, _ = svc.SaveConfig(ai.Config{APIKey: "AIzaTestKey123456", BaseURL: aiSrv.URL})
 
 	resLD, err := svc.ParseEcommerceLink(context.Background(), ldPage.URL, false)
@@ -444,6 +486,7 @@ func TestParseEcommerceLinkMultimodalClientContextAndPhotoToSticker(t *testing.T
 	defer aiSrv.Close()
 
 	svc := ai.NewService(t.TempDir(), t.TempDir())
+	svc.SetOutboundClientForTest(newFixtureClient(imgSrv))
 	_, _ = svc.SaveConfig(ai.Config{APIKey: "AIzaTestKey123456", BaseURL: aiSrv.URL})
 
 	pageCtx := &ai.LinkPageContext{
@@ -527,6 +570,7 @@ func TestParseEcommerceLinkSSRInitialStateAndBlockedWarning(t *testing.T) {
 	defer aiSrv.Close()
 
 	svc := ai.NewService(t.TempDir(), t.TempDir())
+	svc.SetOutboundClientForTest(newFixtureClient(ssrSrv, imgSrv))
 	_, _ = svc.SaveConfig(ai.Config{APIKey: "AIzaTestKey123456", BaseURL: aiSrv.URL})
 
 	res, err := svc.ParseEcommerceLink(context.Background(), "【小红书】"+ssrSrv.URL, false)
@@ -552,5 +596,64 @@ func TestParseEcommerceLinkSSRInitialStateAndBlockedWarning(t *testing.T) {
 	}
 	if !strings.Contains(blockedRes.Warning, "需登录或触发访问验证") {
 		t.Fatalf("expected honest blocked warning, got %q", blockedRes.Warning)
+	}
+}
+
+func TestParseEcommerceLinkDefaultClientBlocksLocalFixtures(t *testing.T) {
+	var pageHits, imgHits atomic.Int32
+
+	localImgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		imgHits.Add(1)
+		w.Header().Set("Content-Type", "image/jpeg")
+		_, _ = w.Write(append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, make([]byte, 400)...))
+	}))
+	defer localImgSrv.Close()
+
+	localPageSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pageHits.Add(1)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<html><head><meta property="og:title" content="Internal Secret"/></head><body>ok</body></html>`))
+	}))
+	defer localPageSrv.Close()
+
+	// Gemini API client (Service.httpClient) must remain unaffected by outbound link policy.
+	aiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":     "default_block_1",
+			"status": "completed",
+			"steps": []map[string]any{
+				{
+					"type": "model_output",
+					"content": []map[string]any{
+						{"type": "text", "text": `{"name":"测试商品","brand":"自选","category":"生活","price":99,"platform":"其他","reason":"仅按文案估算"}`},
+					},
+				},
+			},
+		})
+	}))
+	defer aiSrv.Close()
+
+	svc := ai.NewService(t.TempDir(), t.TempDir())
+	_, _ = svc.SaveConfig(ai.Config{APIKey: "AIzaTestKey123456", BaseURL: aiSrv.URL})
+
+	res, err := svc.ParseEcommerceLinkWithContext(
+		context.Background(),
+		"商品分享 "+localPageSrv.URL+"?token=secret",
+		false,
+		&ai.LinkPageContext{
+			ImageURLs: []string{localImgSrv.URL + "/internal.jpg"},
+		},
+	)
+	if err != nil {
+		t.Fatalf("parse link failed: %v", err)
+	}
+	if pageHits.Load() != 0 {
+		t.Fatalf("expected default outbound policy to block local page server, got %d hits", pageHits.Load())
+	}
+	if imgHits.Load() != 0 {
+		t.Fatalf("expected default outbound policy to block local image server, got %d hits", imgHits.Load())
+	}
+	if res.ContentFetched || res.ImageFetched {
+		t.Fatalf("expected ContentFetched=false and ImageFetched=false when blocked, got %+v", res)
 	}
 }

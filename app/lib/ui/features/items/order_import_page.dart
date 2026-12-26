@@ -4,7 +4,9 @@ import 'package:flutter/services.dart';
 
 import '../../../data/services/api_client.dart';
 import '../../../domain/models/item.dart';
+import '../../core/form_validation.dart';
 import '../../core/formatters.dart';
+import '../../core/sheet_resource_scope.dart';
 import '../../core/theme.dart';
 import '../../core/widgets.dart';
 import '../app_view_model.dart';
@@ -21,7 +23,8 @@ String? detectEcommerceSharePlatform(String raw) {
   final lower = text.toLowerCase();
 
   final hasUrl = lower.contains('http://') || lower.contains('https://');
-  final hasShareCue = hasUrl ||
+  final hasShareCue =
+      hasUrl ||
       text.contains('口令') ||
       text.contains('复制') ||
       text.contains('打开') ||
@@ -83,6 +86,38 @@ String? detectEcommerceSharePlatform(String raw) {
   return null;
 }
 
+/// Validates manual order edit inputs using shared price and date rules.
+({String? nameError, PriceValidationResult price, DateValidationResult date})
+validateOrderEditInput(
+  String name,
+  String priceRaw,
+  String dateRaw, {
+  DateTime? now,
+}) => (
+  nameError: name.trim().isEmpty ? '请填写物品名称' : null,
+  price: parseItemPriceInput(priceRaw),
+  date: parsePurchaseDateInput(dateRaw, now: now),
+);
+
+/// Builds a batch dedup key retaining cents and guarding non-finite prices.
+String orderDedupKey(String name, double price, String purchaseDate) {
+  final normName = name.toLowerCase().replaceAll(
+    RegExp(r'[\s\-_/（）()【】\[\]]+'),
+    '',
+  );
+  final shortName = normName.length > 12 ? normName.substring(0, 12) : normName;
+  final priceKey = !price.isFinite
+      ? 'invalid'
+      : (price.abs() < 0.005 ? '0.00' : price.toStringAsFixed(2));
+  return '$shortName|$priceKey|$purchaseDate';
+}
+
+/// Formats a user-facing Chinese failure summary for batch order imports.
+String formatOrderImportFailureNotice(int imported, int failed, String error) =>
+    imported > 0
+    ? '已导入 $imported 件，$failed 件失败（$error），已保留草稿，可直接重试剩余条目'
+    : '导入失败（$error），草稿已保留，请检查后重试';
+
 class _DraftOrderRow {
   _DraftOrderRow({
     required this.order,
@@ -97,6 +132,8 @@ class _DraftOrderRow {
   final bool isDuplicateInLibrary;
   String imageUrl;
   bool hidden;
+  String? draftItemId, lastError;
+  bool imported = false;
 }
 
 typedef EcommerceImportPage = OrderImportPage;
@@ -129,6 +166,7 @@ class _OrderImportPageState extends State<OrderImportPage> {
   bool _showLinkComposer = false;
   int _progressDone = 0;
   int _progressTotal = 0;
+  int _importedSessionCount = 0;
   String _progressLabel = '';
   String? _notice;
   String? _detectedPlatform;
@@ -137,16 +175,15 @@ class _OrderImportPageState extends State<OrderImportPage> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (widget.initialShareText != null &&
-          widget.initialShareText!.trim().isNotEmpty) {
-        final raw = widget.initialShareText!.trim();
-        _linkCtrl.text = raw;
-        _parseLinkText(raw, autoTriggered: true);
-      } else {
-        _checkClipboardAndAutoFetch();
-      }
-    });
+    final initial = widget.initialShareText?.trim() ?? '';
+    if (initial.isNotEmpty) {
+      // Prefill only; never auto-read clipboard or auto-submit share text.
+      _linkCtrl.text = initial;
+      _detectedPlatform = detectEcommerceSharePlatform(initial);
+      _notice = _detectedPlatform != null
+          ? '已预填「$_detectedPlatform」分享内容，核对后点「解析商品」'
+          : '已预填分享内容，请确认为商品链接或口令后再点「解析商品」';
+    }
   }
 
   @override
@@ -155,20 +192,22 @@ class _OrderImportPageState extends State<OrderImportPage> {
     super.dispose();
   }
 
-  int get _selectedCount => _rows.where((r) => r.selected).length;
+  int get _selectedCount =>
+      _rows.where((r) => r.selected && !r.imported).length;
 
   double get _selectedTotal => _rows
-      .where((r) => r.selected)
-      .fold(0.0, (sum, r) => sum + r.order.price);
+      .where((r) => r.selected && !r.imported)
+      .fold(
+        0.0,
+        (s, r) =>
+            s +
+            (r.order.price.isFinite && r.order.price >= 0
+                ? r.order.price
+                : 0.0),
+      );
 
-  String _dedupKey(ParsedOrderItem o) {
-    final normName = o.name
-        .toLowerCase()
-        .replaceAll(RegExp(r'[\s\-_/（）()【】\[\]]+'), '');
-    final shortName =
-        normName.length > 12 ? normName.substring(0, 12) : normName;
-    return '$shortName|${o.price.round()}|${o.purchaseDate}';
-  }
+  String _dedupKey(ParsedOrderItem o) =>
+      orderDedupKey(o.name, o.price, o.purchaseDate);
 
   bool _existsInLibrary(ParsedOrderItem o) {
     final norm = o.name.trim().toLowerCase();
@@ -187,58 +226,54 @@ class _OrderImportPageState extends State<OrderImportPage> {
     return false;
   }
 
-  Future<void> _checkClipboardAndAutoFetch({bool manual = false}) async {
+  Future<void> _pasteFromClipboard() async {
+    if (_parsing || _importing) return;
     try {
       final clip = await Clipboard.getData(Clipboard.kTextPlain);
-      final raw = clip?.text?.trim() ?? '';
       if (!mounted) return;
-
+      final raw = clip?.text?.trim() ?? '';
       if (raw.isEmpty) {
-        if (manual) {
-          setState(() {
-            _detectedPlatform = null;
-            _notice = '剪贴板为空，请先在京东 / 淘宝 / 小红书 / 得物 / 拼多多 / 抖音商城复制商品分享链接';
-          });
-        }
+        setState(() {
+          _needsKey = false;
+          _notice = '剪贴板为空，请先复制商品分享链接或口令，或直接手动输入';
+        });
         return;
       }
 
       final platform = detectEcommerceSharePlatform(raw);
-      if (platform != null) {
-        setState(() {
-          _linkCtrl.text = raw;
-          _detectedPlatform = platform;
-        });
-        await _parseLinkText(raw, autoTriggered: !manual);
-        return;
-      }
-
-      if (manual) {
-        setState(() {
-          _linkCtrl.text = raw;
-          _detectedPlatform = null;
-          _notice = '已填入剪贴板内容，未识别出常见电商平台，点「抓取渲染」可继续解析';
-        });
-      }
+      setState(() {
+        _linkCtrl.text = raw;
+        _linkCtrl.selection = TextSelection.collapsed(offset: raw.length);
+        _detectedPlatform = platform;
+        _needsKey = false;
+        _notice = platform != null
+            ? '已粘贴「$platform」分享内容，核对后点「解析商品」'
+            : '已粘贴剪贴板内容，请确认为商品链接或口令后再点「解析商品」';
+      });
     } catch (_) {
-      // Clipboard read may be restricted in some environments; fall back silently.
+      if (!mounted) return;
+      setState(() {
+        _needsKey = false;
+        _notice = '无法读取剪贴板，请检查系统权限或在输入框中手动粘贴';
+      });
     }
   }
 
-  Future<void> _parseLinkText(
-    String rawText, {
-    bool autoTriggered = false,
-  }) async {
+  Future<void> _parseLinkText(String rawText) async {
+    if (_parsing || _importing) return;
     final cleaned = rawText.trim();
     if (cleaned.isEmpty) {
-      setState(() => _notice = '请先粘贴电商分享链接或口令');
+      setState(() {
+        _needsKey = false;
+        _notice = '请先粘贴或输入电商分享链接或口令';
+      });
       return;
     }
 
     if (!widget.vm.serverConfig.isConfigured) {
       setState(() {
         _needsKey = true;
-        _notice = '请先绑定个人服务器并配置 Gemini API Key，即可自动抓取电商链接';
+        _notice = '请先绑定个人服务器并配置 Gemini API Key，才能将链接发往服务器解析';
       });
       return;
     }
@@ -251,8 +286,8 @@ class _OrderImportPageState extends State<OrderImportPage> {
       _progressDone = 0;
       _progressTotal = 0;
       _progressLabel = platform != null
-          ? '已识别「$platform」分享页，正在抓取信息并渲染卡片...'
-          : '正在抓取商品信息并渲染卡片...';
+          ? '正在解析「$platform」商品链接并生成卡片...'
+          : '正在解析商品链接并生成卡片...';
       _notice = null;
     });
 
@@ -268,11 +303,9 @@ class _OrderImportPageState extends State<OrderImportPage> {
         name: res.name,
         brand: res.brand.isEmpty ? '自选' : res.brand,
         category: res.category,
-        price: res.price,
+        price: res.price.isFinite && res.price >= 0 ? res.price : 0.0,
         purchaseDate: today,
-        platform: res.platform.isNotEmpty
-            ? res.platform
-            : (platform ?? '其他'),
+        platform: res.platform.isNotEmpty ? res.platform : (platform ?? '其他'),
         orderStatus: 'completed',
         isConsumable: false,
         room: res.room.isEmpty ? '书房' : res.room,
@@ -283,8 +316,9 @@ class _OrderImportPageState extends State<OrderImportPage> {
       final key = _dedupKey(order);
       final dupInBatch = _rows.any((r) => _dedupKey(r.order) == key);
       final inLib = _existsInLibrary(order);
-      final previewImg =
-          res.stickerUrl.isNotEmpty ? res.stickerUrl : res.imageUrl;
+      final previewImg = res.stickerUrl.isNotEmpty
+          ? res.stickerUrl
+          : res.imageUrl;
 
       setState(() {
         _parsing = false;
@@ -302,8 +336,8 @@ class _OrderImportPageState extends State<OrderImportPage> {
           );
         }
         final sourceHint = res.contentFetched && res.imageFetched
-            ? '已深度抓取商品页正文与实拍图并生成同款手绘贴纸'
-            : (autoTriggered ? '已自动读取剪贴板并完成解析' : '已完成解析');
+            ? '已解析商品页图文与实拍图并生成同款手绘贴纸'
+            : '已完成商品解析';
         if (res.warning.isNotEmpty) {
           _notice = res.warning;
         } else if (dupInBatch) {
@@ -314,14 +348,13 @@ class _OrderImportPageState extends State<OrderImportPage> {
       });
     } catch (e) {
       if (!mounted) return;
-      final msg = e.toString();
-      final needsKey = msg.contains('412') || msg.contains('GEMINI_API_KEY');
+      final needsKey = isMissingAiKeyError(e);
       setState(() {
         _parsing = false;
         _needsKey = needsKey;
         _notice = needsKey
             ? '尚未配置 Gemini API Key，请先在设置中填入'
-            : '链接抓取未成功，请确认链接完整或改用外部「图片识别」：$msg';
+            : formatItemSaveError(e, fallback: '商品解析未成功，请确认链接完整或改用外部「图片识别」');
       });
     }
   }
@@ -329,7 +362,9 @@ class _OrderImportPageState extends State<OrderImportPage> {
   void _selectAllValid() {
     setState(() {
       for (final row in _rows) {
-        row.selected = !row.order.isCancelled && !row.order.isConsumable;
+        if (!row.imported) {
+          row.selected = !row.order.isCancelled && !row.order.isConsumable;
+        }
       }
     });
   }
@@ -337,16 +372,17 @@ class _OrderImportPageState extends State<OrderImportPage> {
   void _clearSelection() {
     setState(() {
       for (final row in _rows) {
-        row.selected = false;
+        if (!row.imported) row.selected = false;
       }
     });
   }
 
   Future<void> _editRow(_DraftOrderRow row) async {
+    if (_parsing || _importing || row.imported) return;
     final c = context.g;
     final nameCtrl = TextEditingController(text: row.order.name);
     final priceCtrl = TextEditingController(
-      text: row.order.price > 0 ? row.order.price.toStringAsFixed(0) : '',
+      text: formatPriceInput(row.order.price),
     );
     final dateCtrl = TextEditingController(
       text: row.order.purchaseDate.isNotEmpty
@@ -360,6 +396,7 @@ class _OrderImportPageState extends State<OrderImportPage> {
         ? row.order.category
         : '生活';
     bool hidden = row.hidden;
+    String? nameErr, priceErr, dateErr;
 
     final updated = await showModalBottomSheet<(ParsedOrderItem, bool)>(
       context: context,
@@ -369,157 +406,206 @@ class _OrderImportPageState extends State<OrderImportPage> {
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (ctx) {
-        return StatefulBuilder(
-          builder: (ctx, setModalState) {
-            return Padding(
-              padding: EdgeInsets.fromLTRB(
-                20,
-                14,
-                20,
-                MediaQuery.of(ctx).viewInsets.bottom + 20,
-              ),
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Center(
-                      child: Container(
-                        width: 36,
-                        height: 4,
-                        decoration: BoxDecoration(
-                          color: c.hairline,
-                          borderRadius: BorderRadius.circular(2),
+        return SheetResourceScope(
+          disposables: [
+            nameCtrl,
+            priceCtrl,
+            dateCtrl,
+            platformCtrl,
+            roomCtrl,
+            containerCtrl,
+          ],
+          child: StatefulBuilder(
+            builder: (ctx, setModalState) {
+              return Padding(
+                padding: EdgeInsets.fromLTRB(
+                  20,
+                  14,
+                  20,
+                  MediaQuery.of(ctx).viewInsets.bottom + 20,
+                ),
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Center(
+                        child: Container(
+                          width: 36,
+                          height: 4,
+                          decoration: BoxDecoration(
+                            color: c.hairline,
+                            borderRadius: BorderRadius.circular(2),
+                          ),
                         ),
                       ),
-                    ),
-                    const SizedBox(height: 14),
-                    Text(
-                      '微调导入条目',
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                        color: c.ink,
+                      const SizedBox(height: 14),
+                      Text(
+                        '微调导入条目',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                          color: c.ink,
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 14),
-                    TextField(
-                      controller: nameCtrl,
-                      style: TextStyle(fontSize: 14.5, color: c.ink),
-                      decoration: _inputDeco(c, '物品名称'),
-                    ),
-                    const SizedBox(height: 10),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: priceCtrl,
-                            keyboardType: const TextInputType.numberWithOptions(
-                              decimal: true,
+                      const SizedBox(height: 14),
+                      TextField(
+                        controller: nameCtrl,
+                        onChanged: (v) {
+                          if (nameErr != null && v.trim().isNotEmpty) {
+                            setModalState(() => nameErr = null);
+                          }
+                        },
+                        style: TextStyle(fontSize: 14.5, color: c.ink),
+                        decoration: _inputDeco(c, '物品名称', errorText: nameErr),
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: priceCtrl,
+                              onChanged: (v) {
+                                if (priceErr != null &&
+                                    parseItemPriceInput(v).isValid) {
+                                  setModalState(() => priceErr = null);
+                                }
+                              },
+                              keyboardType:
+                                  const TextInputType.numberWithOptions(
+                                    decimal: true,
+                                  ),
+                              style: TextStyle(fontSize: 14.5, color: c.ink),
+                              decoration: _inputDeco(
+                                c,
+                                '实付价 (¥)',
+                                errorText: priceErr,
+                              ),
                             ),
-                            style: TextStyle(fontSize: 14.5, color: c.ink),
-                            decoration: _inputDeco(c, '实付价 (¥)'),
                           ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: TextField(
-                            controller: dateCtrl,
-                            style: TextStyle(fontSize: 14.5, color: c.ink),
-                            decoration: _inputDeco(c, '购入日期 YYYY-MM-DD'),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: TextField(
+                              controller: dateCtrl,
+                              onChanged: (v) {
+                                if (dateErr != null &&
+                                    parsePurchaseDateInput(v).isValid) {
+                                  setModalState(() => dateErr = null);
+                                }
+                              },
+                              style: TextStyle(fontSize: 14.5, color: c.ink),
+                              decoration: _inputDeco(
+                                c,
+                                '购入日期 YYYY-MM-DD',
+                                errorText: dateErr,
+                              ),
+                            ),
                           ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: roomCtrl,
-                            style: TextStyle(fontSize: 14.5, color: c.ink),
-                            decoration: _inputDeco(c, '存放房间'),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: TextField(
-                            controller: containerCtrl,
-                            style: TextStyle(fontSize: 14.5, color: c.ink),
-                            decoration: _inputDeco(c, '具体位置'),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    TextField(
-                      controller: platformCtrl,
-                      style: TextStyle(fontSize: 14.5, color: c.ink),
-                      decoration: _inputDeco(c, '购买平台（京东 / 淘宝 / 小红书 / 得物 / 拼多多 / 抖音商城）'),
-                    ),
-                    const SizedBox(height: 12),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: widget.vm.itemCategories.map((cat) {
-                        final active = cat == category;
-                        return ChoiceChip(
-                          label: Text(cat),
-                          selected: active,
-                          onSelected: (_) =>
-                              setModalState(() => category = cat),
-                          selectedColor: c.actionBg,
-                          backgroundColor: c.surfaceSubtle,
-                          labelStyle: TextStyle(
-                            fontSize: 12.5,
-                            color: active ? c.actionFg : c.inkSecondary,
-                          ),
-                          side: BorderSide.none,
-                          showCheckmark: false,
-                        );
-                      }).toList(),
-                    ),
-                    const SizedBox(height: 6),
-                    SwitchListTile.adaptive(
-                      contentPadding: EdgeInsets.zero,
-                      dense: true,
-                      title: Text(
-                        '导入为隐藏物件',
-                        style: TextStyle(fontSize: 13.5, color: c.ink),
+                        ],
                       ),
-                      subtitle: Text(
-                        '不在主页、统计与分享中显示',
-                        style: TextStyle(fontSize: 11.5, color: c.inkTertiary),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: roomCtrl,
+                              style: TextStyle(fontSize: 14.5, color: c.ink),
+                              decoration: _inputDeco(c, '存放房间'),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: TextField(
+                              controller: containerCtrl,
+                              style: TextStyle(fontSize: 14.5, color: c.ink),
+                              decoration: _inputDeco(c, '具体位置'),
+                            ),
+                          ),
+                        ],
                       ),
-                      value: hidden,
-                      activeTrackColor: c.actionBg,
-                      onChanged: (v) => setModalState(() => hidden = v),
-                    ),
-                    const SizedBox(height: 12),
-                    SizedBox(
-                      height: 44,
-                      child: FilledButton(
-                        style: FilledButton.styleFrom(
-                          backgroundColor: c.actionBg,
-                          foregroundColor: c.actionFg,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(13),
+                      const SizedBox(height: 10),
+                      TextField(
+                        controller: platformCtrl,
+                        style: TextStyle(fontSize: 14.5, color: c.ink),
+                        decoration: _inputDeco(
+                          c,
+                          '购买平台（京东 / 淘宝 / 小红书 / 得物 / 拼多多 / 抖音商城）',
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: widget.vm.itemCategories.map((cat) {
+                          final active = cat == category;
+                          return ChoiceChip(
+                            label: Text(cat),
+                            selected: active,
+                            onSelected: (_) =>
+                                setModalState(() => category = cat),
+                            selectedColor: c.actionBg,
+                            backgroundColor: c.surfaceSubtle,
+                            labelStyle: TextStyle(
+                              fontSize: 12.5,
+                              color: active ? c.actionFg : c.inkSecondary,
+                            ),
+                            side: BorderSide.none,
+                            showCheckmark: false,
+                          );
+                        }).toList(),
+                      ),
+                      const SizedBox(height: 6),
+                      SwitchListTile.adaptive(
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        title: Text(
+                          '导入为隐藏物件',
+                          style: TextStyle(fontSize: 13.5, color: c.ink),
+                        ),
+                        subtitle: Text(
+                          '不在主页、统计与分享中显示',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: c.inkTertiary,
                           ),
                         ),
-                        onPressed: () {
-                          final name = nameCtrl.text.trim();
-                          if (name.isEmpty) return;
-                          final price =
-                              double.tryParse(priceCtrl.text.trim()) ??
-                                  row.order.price;
-                          final date = dateCtrl.text.trim();
-                          Navigator.pop(
-                            ctx,
-                            (
+                        value: hidden,
+                        activeTrackColor: c.actionBg,
+                        onChanged: (v) => setModalState(() => hidden = v),
+                      ),
+                      const SizedBox(height: 12),
+                      SizedBox(
+                        height: 44,
+                        child: FilledButton(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: c.actionBg,
+                            foregroundColor: c.actionFg,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(13),
+                            ),
+                          ),
+                          onPressed: () {
+                            final v = validateOrderEditInput(
+                              nameCtrl.text,
+                              priceCtrl.text,
+                              dateCtrl.text,
+                            );
+                            if (v.nameError != null ||
+                                !v.price.isValid ||
+                                !v.date.isValid) {
+                              setModalState(() {
+                                nameErr = v.nameError;
+                                priceErr = v.price.error;
+                                dateErr = v.date.error;
+                              });
+                              return;
+                            }
+                            Navigator.pop(ctx, (
                               row.order.copyWith(
-                                name: name,
-                                price: price,
-                                purchaseDate: date,
+                                name: nameCtrl.text.trim(),
+                                price: v.price.value!,
+                                purchaseDate: v.date.value!,
                                 room: roomCtrl.text.trim().isEmpty
                                     ? row.order.room
                                     : roomCtrl.text.trim(),
@@ -530,41 +616,38 @@ class _OrderImportPageState extends State<OrderImportPage> {
                                 category: category,
                               ),
                               hidden,
-                            ),
-                          );
-                        },
-                        child: const Text('确认修改'),
+                            ));
+                          },
+                          child: const Text('确认修改'),
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
-            );
-          },
+              );
+            },
+          ),
         );
       },
     );
-
-    nameCtrl.dispose();
-    priceCtrl.dispose();
-    dateCtrl.dispose();
-    platformCtrl.dispose();
-    roomCtrl.dispose();
-    containerCtrl.dispose();
 
     if (updated != null && mounted) {
       setState(() {
         row.order = updated.$1;
         row.hidden = updated.$2;
         row.selected = true;
+        row.lastError = null;
       });
     }
   }
 
-  InputDecoration _inputDeco(DuwuColors c, String label) {
+  InputDecoration _inputDeco(DuwuColors c, String label, {String? errorText}) {
     return InputDecoration(
       labelText: label,
       labelStyle: TextStyle(fontSize: 12.5, color: c.inkTertiary),
+      errorText: errorText,
+      errorMaxLines: 2,
+      errorStyle: TextStyle(fontSize: 11.5, color: c.crimson),
       filled: true,
       fillColor: c.surfaceSubtle,
       border: OutlineInputBorder(
@@ -576,11 +659,13 @@ class _OrderImportPageState extends State<OrderImportPage> {
   }
 
   Future<void> _importSelected() async {
-    final targets = _rows.where((r) => r.selected).toList();
+    if (_importing || _parsing) return;
+    final targets = _rows.where((r) => r.selected && !r.imported).toList();
     if (targets.isEmpty) return;
 
     setState(() {
       _importing = true;
+      _notice = null;
       _progressDone = 0;
       _progressTotal = targets.length;
       _progressLabel = '准备导入 ${targets.length} 件物品...';
@@ -589,69 +674,113 @@ class _OrderImportPageState extends State<OrderImportPage> {
     final today = formatTodayIso();
     final baseTs = DateTime.now().millisecondsSinceEpoch;
     int importedCount = 0;
+    int failedCount = 0;
     int stickerCount = 0;
+    String lastErr = '';
 
-    for (var i = 0; i < targets.length; i++) {
-      if (!mounted) return;
-      final row = targets[i];
-      final o = row.order;
-      final hasPreparedImage = row.imageUrl.isNotEmpty;
+    try {
+      for (var i = 0; i < targets.length; i++) {
+        if (!mounted) return;
+        final row = targets[i];
+        final o = row.order;
+        final hasPreparedImage = row.imageUrl.isNotEmpty;
 
-      setState(() {
-        _progressDone = i;
-        _progressLabel = (_generateStickers && !hasPreparedImage)
-            ? '正在导入第 ${i + 1} / ${targets.length} 件 · 为「${o.name}」绘制贴纸...'
-            : '正在导入第 ${i + 1} / ${targets.length} 件 · ${o.name}...';
-      });
+        setState(() {
+          _progressDone = i;
+          _progressLabel = (_generateStickers && !hasPreparedImage)
+              ? '正在导入第 ${i + 1} / ${targets.length} 件 · 为「${o.name}」绘制贴纸...'
+              : '正在导入第 ${i + 1} / ${targets.length} 件 · ${o.name}...';
+        });
 
-      String imageUrl = row.imageUrl;
-      if (hasPreparedImage) {
-        stickerCount++;
-      } else if (_generateStickers) {
+        final check = validateOrderEditInput(
+          o.name,
+          o.price == 0 ? '0' : (o.price.isFinite ? '${o.price}' : 'NaN'),
+          o.purchaseDate.isEmpty ? today : o.purchaseDate,
+        );
+        final rowErr = check.nameError ?? check.price.error ?? check.date.error;
+        if (rowErr != null) {
+          failedCount++;
+          lastErr = row.lastError = rowErr;
+          continue;
+        }
+        final name = o.name.trim();
+
+        String imageUrl = row.imageUrl;
+        if (hasPreparedImage) {
+          stickerCount++;
+        } else if (_generateStickers) {
+          try {
+            imageUrl = await widget.vm.generateSticker(
+              name: name,
+              brand: o.brand,
+              category: o.category,
+            );
+            if (imageUrl.isNotEmpty) {
+              row.imageUrl = imageUrl;
+              stickerCount++;
+            }
+          } catch (_) {
+            // Non-fatal: still import the item even if one sticker fails
+          }
+        }
+
+        final cat = widget.vm.itemCategories.contains(o.category)
+            ? o.category
+            : '生活';
+        // Reuse a stable ID per draft row so retrying never creates duplicates.
+        final itemId = row.draftItemId ??= 'it_${baseTs}_$i';
+        final item = AssetItem(
+          id: itemId,
+          name: name,
+          brand: o.brand.isEmpty ? '自选' : o.brand,
+          category: cat,
+          price: check.price.value!,
+          purchaseDate: check.date.value!,
+          status: ItemStatus.active,
+          room: o.room.isEmpty ? '书房' : o.room,
+          container: o.container.isEmpty ? '待整理' : o.container,
+          channel: o.platform,
+          note: o.note,
+          imageUrl: imageUrl,
+          hidden: row.hidden,
+        );
         try {
-          imageUrl = await widget.vm.generateSticker(
-            name: o.name,
-            brand: o.brand,
-            category: o.category,
-          );
-          if (imageUrl.isNotEmpty) stickerCount++;
-        } catch (_) {
-          // Non-fatal: still import the item even if one sticker fails
+          await widget.vm.saveItem(item);
+          row.imported = true;
+          row.selected = false;
+          row.lastError = null;
+          importedCount++;
+        } catch (e) {
+          failedCount++;
+          lastErr = row.lastError = formatItemSaveError(e);
         }
       }
-
-      final cat =
-          widget.vm.itemCategories.contains(o.category) ? o.category : '生活';
-      final item = AssetItem(
-        id: 'it_${baseTs}_$i',
-        name: o.name,
-        brand: o.brand.isEmpty ? '自选' : o.brand,
-        category: cat,
-        price: o.price,
-        purchaseDate: o.purchaseDate.isNotEmpty ? o.purchaseDate : today,
-        status: ItemStatus.active,
-        room: o.room.isEmpty ? '书房' : o.room,
-        container: o.container.isEmpty ? '待整理' : o.container,
-        channel: o.platform,
-        note: o.note,
-        imageUrl: imageUrl,
-        hidden: row.hidden,
-      );
-      await widget.vm.saveItem(item);
-      importedCount++;
+    } finally {
+      if (mounted) {
+        setState(() {
+          _importing = false;
+          _progressDone = targets.length;
+          _importedSessionCount += importedCount;
+          if (failedCount > 0) {
+            _notice = formatOrderImportFailureNotice(
+              importedCount,
+              failedCount,
+              lastErr,
+            );
+          }
+        });
+      }
     }
 
-    if (!mounted) return;
-    setState(() {
-      _importing = false;
-      _progressDone = targets.length;
-    });
+    if (!mounted || failedCount > 0) return;
 
     final summary = stickerCount > 0
         ? '已成功导入 $importedCount 件物品（含 $stickerCount 张配图）'
         : '已成功导入 $importedCount 件物品';
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(summary)));
-    Navigator.of(context).pop(importedCount);
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(summary)));
+    Navigator.of(context).pop(_importedSessionCount);
   }
 
   @override
@@ -726,11 +855,16 @@ class _OrderImportPageState extends State<OrderImportPage> {
                       _notice!,
                       style: TextStyle(
                         fontSize: 12,
-                        color: _needsKey ? c.ochre : c.inkSecondary,
+                        color: _needsKey
+                            ? c.ochre
+                            : (_rows.any((r) => r.lastError != null)
+                                  ? c.crimson
+                                  : c.inkSecondary),
                       ),
                     ),
                   ),
-                  if (_needsKey)
+                  if (_needsKey) ...[
+                    const SizedBox(width: 8),
                     GestureDetector(
                       onTap: () {
                         Navigator.of(context).push(
@@ -748,6 +882,7 @@ class _OrderImportPageState extends State<OrderImportPage> {
                         ),
                       ),
                     ),
+                  ],
                 ],
               ),
             ),
@@ -759,7 +894,9 @@ class _OrderImportPageState extends State<OrderImportPage> {
             ),
 
           Expanded(
-            child: _rows.isEmpty ? _buildEmptyWorkspace(c, busy) : _buildList(c),
+            child: _rows.isEmpty
+                ? _buildEmptyWorkspace(c, busy)
+                : _buildList(c, busy),
           ),
 
           if (_rows.isNotEmpty) _buildBottomBar(c, busy),
@@ -772,9 +909,7 @@ class _OrderImportPageState extends State<OrderImportPage> {
     return ListView(
       padding: const EdgeInsets.fromLTRB(20, 16, 20, 40),
       physics: const BouncingScrollPhysics(),
-      children: [
-        _buildLinkCard(c, busy, compact: false),
-      ],
+      children: [_buildLinkCard(c, busy, compact: false)],
     );
   }
 
@@ -786,6 +921,7 @@ class _OrderImportPageState extends State<OrderImportPage> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Container(
                 width: 34,
@@ -802,27 +938,34 @@ class _OrderImportPageState extends State<OrderImportPage> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      '剪贴板链接自动抓取',
+                      '电商链接 / 口令导入',
                       style: TextStyle(
                         fontSize: 14.5,
                         fontWeight: FontWeight.w600,
                         color: c.ink,
                       ),
                     ),
+                    const SizedBox(height: 2),
                     Text(
-                      '打开自动识别常见电商分享页并抓取渲染',
-                      style: TextStyle(fontSize: 11.5, color: c.inkTertiary),
+                      '仅在点「解析商品」时将输入框内容发往你的服务器并经 Gemini 解析',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        height: 1.35,
+                        color: c.inkTertiary,
+                      ),
                     ),
                   ],
                 ),
               ),
-              if (_detectedPlatform != null)
+              if (_detectedPlatform != null) ...[
+                const SizedBox(width: 8),
                 _pill(
                   c,
                   _detectedPlatform!,
                   c.sage.withValues(alpha: 0.14),
                   c.sage,
                 ),
+              ],
             ],
           ),
           if (!compact) ...[
@@ -872,41 +1015,51 @@ class _OrderImportPageState extends State<OrderImportPage> {
           Row(
             children: [
               Expanded(
-                child: SizedBox(
-                  height: 40,
-                  child: FilledButton.tonalIcon(
-                    style: FilledButton.styleFrom(
-                      backgroundColor: c.surfaceSubtle,
-                      foregroundColor: c.ink,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
+                child: FilledButton.tonalIcon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: c.surfaceSubtle,
+                    foregroundColor: c.ink,
+                    minimumSize: const Size(0, 40),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 8,
                     ),
-                    onPressed: busy
-                        ? null
-                        : () => _checkClipboardAndAutoFetch(manual: true),
-                    icon: const Icon(Icons.content_paste_rounded, size: 16),
-                    label: const Text('读取剪贴板', style: TextStyle(fontSize: 13)),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  onPressed: busy ? null : _pasteFromClipboard,
+                  icon: const Icon(Icons.content_paste_rounded, size: 16),
+                  label: const Text(
+                    '粘贴',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 13),
                   ),
                 ),
               ),
               const SizedBox(width: 10),
               Expanded(
-                child: SizedBox(
-                  height: 40,
-                  child: FilledButton.icon(
-                    style: FilledButton.styleFrom(
-                      backgroundColor: c.actionBg,
-                      foregroundColor: c.actionFg,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
+                child: FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: c.actionBg,
+                    foregroundColor: c.actionFg,
+                    minimumSize: const Size(0, 40),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 8,
                     ),
-                    onPressed: busy
-                        ? null
-                        : () => _parseLinkText(_linkCtrl.text),
-                    icon: const Icon(Icons.auto_awesome_outlined, size: 16),
-                    label: const Text('抓取渲染', style: TextStyle(fontSize: 13)),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  onPressed: busy ? null : () => _parseLinkText(_linkCtrl.text),
+                  icon: const Icon(Icons.auto_awesome_outlined, size: 16),
+                  label: const Text(
+                    '解析商品',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 13),
                   ),
                 ),
               ),
@@ -917,38 +1070,50 @@ class _OrderImportPageState extends State<OrderImportPage> {
     );
   }
 
-  Widget _buildList(DuwuColors c) {
+  Widget _buildList(DuwuColors c, bool busy) {
     return Column(
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(20, 12, 20, 8),
-          child: Row(
-            children: [
-              Text(
-                '共 ${_rows.length} 件 · 已选 $_selectedCount 件',
-                style: TextStyle(
-                  fontSize: 12.5,
-                  color: c.inkSecondary,
-                  fontWeight: FontWeight.w500,
+          child: SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              children: [
+                Text(
+                  '共 ${_rows.length} 件 · 已选 $_selectedCount 件',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: c.inkSecondary,
+                    fontWeight: FontWeight.w500,
+                  ),
                 ),
-              ),
-              const Spacer(),
-              GestureDetector(
-                onTap: _selectAllValid,
-                child: Text(
-                  '全选有效',
-                  style: TextStyle(fontSize: 12.5, color: c.ink),
+                Wrap(
+                  children: [
+                    TextButton(
+                      onPressed: busy ? null : _selectAllValid,
+                      style: TextButton.styleFrom(foregroundColor: c.ink),
+                      child: const Text(
+                        '全选有效',
+                        style: TextStyle(fontSize: 12.5),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: busy ? null : _clearSelection,
+                      style: TextButton.styleFrom(
+                        foregroundColor: c.inkSecondary,
+                      ),
+                      child: const Text(
+                        '清空勾选',
+                        style: TextStyle(fontSize: 12.5),
+                      ),
+                    ),
+                  ],
                 ),
-              ),
-              const SizedBox(width: 14),
-              GestureDetector(
-                onTap: _clearSelection,
-                child: Text(
-                  '清空勾选',
-                  style: TextStyle(fontSize: 12.5, color: c.inkTertiary),
-                ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
         Expanded(
@@ -961,24 +1126,27 @@ class _OrderImportPageState extends State<OrderImportPage> {
               final o = row.order;
               return HairlineCard(
                 radius: 16,
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 12,
+                ),
                 child: InkWell(
-                  onTap: () => _editRow(row),
+                  onTap: (busy || row.imported) ? null : () => _editRow(row),
                   borderRadius: BorderRadius.circular(14),
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Checkbox(
-                        value: row.selected,
+                        value: row.imported || row.selected,
                         activeColor: c.actionBg,
                         checkColor: c.actionFg,
                         visualDensity: VisualDensity.compact,
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(5),
                         ),
-                        onChanged: (v) {
-                          setState(() => row.selected = v ?? false);
-                        },
+                        onChanged: (busy || row.imported)
+                            ? null
+                            : (v) => setState(() => row.selected = v ?? false),
                       ),
                       if (row.imageUrl.isNotEmpty) ...[
                         const SizedBox(width: 4),
@@ -1003,14 +1171,38 @@ class _OrderImportPageState extends State<OrderImportPage> {
                               spacing: 6,
                               runSpacing: 4,
                               children: [
-                                _pill(c, o.platform, c.surfaceSubtle, c.inkSecondary),
-                                _pill(c, o.category, c.surfaceSubtle, c.inkTertiary),
+                                _pill(
+                                  c,
+                                  o.platform,
+                                  c.surfaceSubtle,
+                                  c.inkSecondary,
+                                ),
+                                _pill(
+                                  c,
+                                  o.category,
+                                  c.surfaceSubtle,
+                                  c.inkTertiary,
+                                ),
                                 if (row.hidden)
                                   _pill(
                                     c,
                                     '隐藏',
                                     c.surfaceSubtle,
                                     c.inkSecondary,
+                                  ),
+                                if (row.imported)
+                                  _pill(
+                                    c,
+                                    '已导入',
+                                    c.sage.withValues(alpha: 0.14),
+                                    c.sage,
+                                  ),
+                                if (row.lastError != null)
+                                  _pill(
+                                    c,
+                                    '导入失败',
+                                    c.crimson.withValues(alpha: 0.14),
+                                    c.crimson,
                                   ),
                                 if (row.isDuplicateInLibrary)
                                   _pill(
@@ -1033,7 +1225,10 @@ class _OrderImportPageState extends State<OrderImportPage> {
                               ),
                             ),
                             const SizedBox(height: 4),
-                            Row(
+                            Wrap(
+                              spacing: 10,
+                              runSpacing: 2,
+                              crossAxisAlignment: WrapCrossAlignment.center,
                               children: [
                                 Text(
                                   formatMoney(o.price),
@@ -1046,7 +1241,6 @@ class _OrderImportPageState extends State<OrderImportPage> {
                                     ],
                                   ),
                                 ),
-                                const SizedBox(width: 10),
                                 Text(
                                   o.purchaseDate.isNotEmpty
                                       ? o.purchaseDate
@@ -1057,16 +1251,13 @@ class _OrderImportPageState extends State<OrderImportPage> {
                                   ),
                                 ),
                                 if (o.brand.isNotEmpty && o.brand != '自选') ...[
-                                  const SizedBox(width: 8),
-                                  Flexible(
-                                    child: Text(
-                                      o.brand,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        color: c.inkTertiary,
-                                      ),
+                                  Text(
+                                    o.brand,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: c.inkTertiary,
                                     ),
                                   ),
                                 ],
@@ -1084,14 +1275,27 @@ class _OrderImportPageState extends State<OrderImportPage> {
                                 ),
                               ),
                             ],
+                            if (row.lastError != null) ...[
+                              const SizedBox(height: 4),
+                              Text(
+                                row.lastError!,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: c.crimson,
+                                ),
+                              ),
+                            ],
                           ],
                         ),
                       ),
-                      Icon(
-                        Icons.edit_outlined,
-                        size: 16,
-                        color: c.inkTertiary.withValues(alpha: 0.7),
-                      ),
+                      if (!row.imported)
+                        Icon(
+                          Icons.edit_outlined,
+                          size: 16,
+                          color: c.inkTertiary.withValues(alpha: 0.7),
+                        ),
                     ],
                   ),
                 ),
@@ -1118,8 +1322,9 @@ class _OrderImportPageState extends State<OrderImportPage> {
   }
 
   Widget _buildBottomBar(DuwuColors c, bool busy) {
-    final needStickerCount =
-        _rows.where((r) => r.selected && r.imageUrl.isEmpty).length;
+    final needStickerCount = _rows
+        .where((r) => r.selected && !r.imported && r.imageUrl.isEmpty)
+        .length;
     return Container(
       padding: EdgeInsets.fromLTRB(
         20,
@@ -1182,9 +1387,11 @@ class _OrderImportPageState extends State<OrderImportPage> {
               ),
               onPressed: busy || _selectedCount == 0 ? null : _importSelected,
               child: Text(
-                _selectedCount == 0
-                    ? '请勾选需要导入的物品'
-                    : '导入已选 $_selectedCount 件（${formatMoney(_selectedTotal)}）',
+                _importing
+                    ? '导入中...'
+                    : (_selectedCount == 0
+                          ? '请勾选需要导入的物品'
+                          : '导入已选 $_selectedCount 件（${formatMoney(_selectedTotal)}）'),
                 style: const TextStyle(
                   fontSize: 14.5,
                   fontWeight: FontWeight.w600,

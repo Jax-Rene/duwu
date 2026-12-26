@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../domain/models/wish.dart';
+import '../../core/clipboard.dart';
 import '../../core/formatters.dart';
 import '../../core/theme.dart';
 import '../../core/widgets.dart';
@@ -20,15 +21,22 @@ String? _extractUrlFromReason(String reason) {
 }
 
 String _displayReasonWithoutUrl(String reason) {
-  return reason
-      .replaceAll(_reUrl, '')
-      .replaceAll(RegExp(r'\s+'), ' ')
-      .trim();
+  return reason.replaceAll(_reUrl, '').replaceAll(RegExp(r'\s+'), ' ').trim();
 }
 
 String? _detectEcommercePlatform(String raw) {
-  return detectEcommerceSharePlatform(raw) ?? (_reUrl.hasMatch(raw) ? '电商' : null);
+  return detectEcommerceSharePlatform(raw) ??
+      (_reUrl.hasMatch(raw) ? '电商' : null);
 }
+
+/// Validates wish name and price using shared non-negative finite price rules.
+({String? nameError, PriceValidationResult price}) validateWishInput(
+  String name,
+  String priceRaw,
+) => (
+  nameError: name.trim().isEmpty ? '请填写物品名称' : null,
+  price: parseItemPriceInput(priceRaw),
+);
 
 class WishPage extends StatefulWidget {
   const WishPage({super.key, required this.vm});
@@ -41,8 +49,46 @@ class WishPage extends StatefulWidget {
 
 class _WishPageState extends State<WishPage> {
   bool _showArchive = false;
+  final Set<String> _busyWishIds = <String>{};
 
   AppViewModel get vm => widget.vm;
+
+  void _showErrorSnackBar(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.maybeOf(context)
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _runWishAction(
+    String wishId,
+    Future<void> Function() action, {
+    required String fallbackError,
+  }) async {
+    // Prevent duplicate submissions while a local persistence write is in flight.
+    if (!_busyWishIds.add(wishId)) return;
+    setState(() {});
+    try {
+      await action();
+    } catch (e) {
+      _showErrorSnackBar(formatItemSaveError(e, fallback: fallbackError));
+    } finally {
+      _busyWishIds.remove(wishId);
+      if (mounted) setState(() {});
+    }
+  }
+
+  Future<void> _abandonWish(String wishId) => _runWishAction(
+    wishId,
+    () => vm.abandonWish(wishId),
+    fallbackError: '放弃心愿失败，请稍后重试',
+  );
+
+  Future<void> _deleteWish(String wishId) => _runWishAction(
+    wishId,
+    () => vm.deleteWish(wishId),
+    fallbackError: '删除归档记录失败，请稍后重试',
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -63,26 +109,38 @@ class _WishPageState extends State<WishPage> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text('心愿',
-                          style: TextStyle(
-                            fontSize: 22,
-                            fontWeight: FontWeight.w600,
-                            letterSpacing: -0.4,
-                            color: c.ink,
-                          )),
+                      Text(
+                        '心愿',
+                        style: TextStyle(
+                          fontSize: 22,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: -0.4,
+                          color: c.ink,
+                        ),
+                      ),
                       const SizedBox(height: 10),
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          Text('理性放弃 ${vm.resistedCount} 件，已省下',
-                              style: TextStyle(fontSize: 12.5, color: c.inkTertiary)),
                           Text(
-                            formatMoney(vm.savedAmount, privacy: vm.privacyMode),
+                            '理性放弃 ${vm.resistedCount} 件，已省下',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: c.inkTertiary,
+                            ),
+                          ),
+                          Text(
+                            formatMoney(
+                              vm.savedAmount,
+                              privacy: vm.privacyMode,
+                            ),
                             style: TextStyle(
                               fontSize: 16,
                               fontWeight: FontWeight.w600,
                               color: c.sage,
-                              fontFeatures: const [FontFeature.tabularFigures()],
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
                             ),
                           ),
                         ],
@@ -96,8 +154,10 @@ class _WishPageState extends State<WishPage> {
               SliverFillRemaining(
                 hasScrollBody: false,
                 child: Center(
-                  child: Text('心愿单为空，点击右下角添加或粘贴商品链接',
-                      style: TextStyle(fontSize: 13.5, color: c.inkTertiary)),
+                  child: Text(
+                    '心愿单为空，点击右下角添加或粘贴商品链接',
+                    style: TextStyle(fontSize: 13.5, color: c.inkTertiary),
+                  ),
                 ),
               )
             else ...[
@@ -106,8 +166,10 @@ class _WishPageState extends State<WishPage> {
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(20, 24, 20, 16),
                     child: Center(
-                      child: Text('当前没有等待冷静的心愿',
-                          style: TextStyle(fontSize: 13.5, color: c.inkTertiary)),
+                      child: Text(
+                        '当前没有等待冷静的心愿',
+                        style: TextStyle(fontSize: 13.5, color: c.inkTertiary),
+                      ),
                     ),
                   ),
                 )
@@ -117,7 +179,8 @@ class _WishPageState extends State<WishPage> {
                   sliver: SliverList.separated(
                     itemCount: list.length,
                     separatorBuilder: (_, _) => const SizedBox(height: 12),
-                    itemBuilder: (context, idx) => _wishCard(context, list[idx]),
+                    itemBuilder: (context, idx) =>
+                        _wishCard(context, list[idx]),
                   ),
                 ),
               if (archived.isNotEmpty)
@@ -129,7 +192,8 @@ class _WishPageState extends State<WishPage> {
                       children: [
                         InkWell(
                           borderRadius: BorderRadius.circular(10),
-                          onTap: () => setState(() => _showArchive = !_showArchive),
+                          onTap: () =>
+                              setState(() => _showArchive = !_showArchive),
                           child: Padding(
                             padding: const EdgeInsets.symmetric(vertical: 8),
                             child: Row(
@@ -161,7 +225,11 @@ class _WishPageState extends State<WishPage> {
                             child: Column(
                               children: [
                                 for (var i = 0; i < archived.length; i++)
-                                  _archivedWishTile(context, archived[i], i > 0),
+                                  _archivedWishTile(
+                                    context,
+                                    archived[i],
+                                    i > 0,
+                                  ),
                               ],
                             ),
                           ),
@@ -182,9 +250,12 @@ class _WishPageState extends State<WishPage> {
   Widget _archivedWishTile(BuildContext context, WishItem w, bool divider) {
     final c = context.g;
     final abandoned = w.status == WishStatus.abandoned;
+    final busy = _busyWishIds.contains(w.id);
     return Container(
       decoration: divider
-          ? BoxDecoration(border: Border(top: BorderSide(color: c.hairline, width: 0.6)))
+          ? BoxDecoration(
+              border: Border(top: BorderSide(color: c.hairline, width: 0.6)),
+            )
           : null,
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
       child: Row(
@@ -204,13 +275,18 @@ class _WishPageState extends State<WishPage> {
                           fontSize: 13.5,
                           fontWeight: FontWeight.w500,
                           color: c.inkSecondary,
-                          decoration: abandoned ? TextDecoration.lineThrough : null,
+                          decoration: abandoned
+                              ? TextDecoration.lineThrough
+                              : null,
                         ),
                       ),
                     ),
                     const SizedBox(width: 6),
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 1.5,
+                      ),
                       decoration: BoxDecoration(
                         color: c.surfaceSubtle,
                         borderRadius: BorderRadius.circular(6),
@@ -243,10 +319,16 @@ class _WishPageState extends State<WishPage> {
             ),
           ),
           IconButton(
-            icon: Icon(Icons.close_rounded, size: 16, color: c.inkTertiary),
+            icon: Icon(
+              Icons.close_rounded,
+              size: 16,
+              color: busy
+                  ? c.inkTertiary.withValues(alpha: 0.45)
+                  : c.inkTertiary,
+            ),
             visualDensity: VisualDensity.compact,
             tooltip: '删除归档记录',
-            onPressed: () => vm.deleteWish(w.id),
+            onPressed: busy ? null : () => _deleteWish(w.id),
           ),
         ],
       ),
@@ -255,6 +337,7 @@ class _WishPageState extends State<WishPage> {
 
   Widget _wishCard(BuildContext context, WishItem w) {
     final c = context.g;
+    final busy = _busyWishIds.contains(w.id);
     final waited = w.waitedDays();
     final ready = w.isReady();
     final progress = w.progress();
@@ -265,7 +348,7 @@ class _WishPageState extends State<WishPage> {
       radius: 20,
       padding: const EdgeInsets.all(16),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -290,13 +373,16 @@ class _WishPageState extends State<WishPage> {
                     Row(
                       children: [
                         Expanded(
-                          child: Text(w.name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                  fontSize: 14.5,
-                                  fontWeight: FontWeight.w500,
-                                  color: c.ink)),
+                          child: Text(
+                            w.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 14.5,
+                              fontWeight: FontWeight.w500,
+                              color: c.ink,
+                            ),
+                          ),
                         ),
                         const SizedBox(width: 8),
                         Text(
@@ -317,7 +403,10 @@ class _WishPageState extends State<WishPage> {
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                            fontSize: 12.5, height: 1.45, color: c.inkSecondary),
+                          fontSize: 12.5,
+                          height: 1.45,
+                          color: c.inkSecondary,
+                        ),
                       ),
                     ],
                   ],
@@ -326,11 +415,15 @@ class _WishPageState extends State<WishPage> {
             ],
           ),
           const SizedBox(height: 14),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            spacing: 8,
+            runSpacing: 4,
             children: [
               Text(
-                ready ? '已满 ${w.coolDays} 天冷静期' : '冷静中 · $waited / ${w.coolDays} 天',
+                ready
+                    ? '已满 ${w.coolDays} 天冷静期'
+                    : '冷静中 · $waited / ${w.coolDays} 天',
                 style: TextStyle(
                   fontSize: 12,
                   color: ready ? c.sage : c.inkTertiary,
@@ -358,7 +451,10 @@ class _WishPageState extends State<WishPage> {
             ),
           ),
           const SizedBox(height: 10),
-          Row(
+          Wrap(
+            alignment: WrapAlignment.end,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 2,
             children: [
               if (savedUrl != null)
                 TextButton.icon(
@@ -366,31 +462,62 @@ class _WishPageState extends State<WishPage> {
                     padding: const EdgeInsets.symmetric(horizontal: 8),
                     minimumSize: const Size(0, 34),
                   ),
-                  onPressed: () {
-                    Clipboard.setData(ClipboardData(text: savedUrl));
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('已复制原商品链接')),
+                  onPressed: () async {
+                    await copyTextWithFeedback(
+                      context,
+                      text: savedUrl,
+                      successMessage: '已复制原商品链接',
+                      failureMessage: '未能复制原商品链接，请重试',
                     );
                   },
-                  icon: Icon(Icons.link_rounded, size: 15, color: c.inkTertiary),
-                  label: Text('复制链接',
-                      style: TextStyle(fontSize: 12, color: c.inkTertiary)),
+                  icon: Icon(
+                    Icons.link_rounded,
+                    size: 15,
+                    color: c.inkTertiary,
+                  ),
+                  label: Text(
+                    '复制链接',
+                    style: TextStyle(fontSize: 12, color: c.inkTertiary),
+                  ),
                 ),
-              const Spacer(),
               TextButton(
-                onPressed: () => showAddWishSheet(context, vm, initialWish: w),
-                child: Text('编辑', style: TextStyle(fontSize: 13, color: c.inkSecondary)),
+                onPressed: busy
+                    ? null
+                    : () => showAddWishSheet(context, vm, initialWish: w),
+                child: Text(
+                  '编辑',
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: busy
+                        ? c.inkSecondary.withValues(alpha: 0.45)
+                        : c.inkSecondary,
+                  ),
+                ),
               ),
               TextButton(
-                onPressed: () => vm.abandonWish(w.id),
-                child: Text('放弃购买', style: TextStyle(fontSize: 13, color: c.inkTertiary)),
+                onPressed: busy ? null : () => _abandonWish(w.id),
+                child: Text(
+                  '放弃购买',
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: busy
+                        ? c.inkTertiary.withValues(alpha: 0.45)
+                        : c.inkTertiary,
+                  ),
+                ),
               ),
-              const SizedBox(width: 6),
               TextButton(
-                onPressed: () => showAddItemSheet(context, vm, fulfillingWish: w),
-                child: Text('已购入 →',
-                    style: TextStyle(
-                        fontSize: 13, fontWeight: FontWeight.w600, color: c.ink)),
+                onPressed: busy
+                    ? null
+                    : () => showAddItemSheet(context, vm, fulfillingWish: w),
+                child: Text(
+                  '已购入 →',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: busy ? c.ink.withValues(alpha: 0.45) : c.ink,
+                  ),
+                ),
               ),
             ],
           ),
@@ -405,6 +532,7 @@ Future<void> showAddWishSheet(
   AppViewModel vm, {
   WishItem? initialWish,
   String? initialLinkText,
+  String? initialNotice,
 }) {
   return showModalBottomSheet<void>(
     context: context,
@@ -417,6 +545,7 @@ Future<void> showAddWishSheet(
       vm: vm,
       initialWish: initialWish,
       initialLinkText: initialLinkText,
+      initialNotice: initialNotice,
     ),
   );
 }
@@ -426,11 +555,13 @@ class _AddWishSheetBody extends StatefulWidget {
     required this.vm,
     this.initialWish,
     this.initialLinkText,
+    this.initialNotice,
   });
 
   final AppViewModel vm;
   final WishItem? initialWish;
   final String? initialLinkText;
+  final String? initialNotice;
 
   @override
   State<_AddWishSheetBody> createState() => _AddWishSheetBodyState();
@@ -451,10 +582,9 @@ class _AddWishSheetBodyState extends State<_AddWishSheetBody> {
 
   bool _parsing = false;
   bool _drawingSticker = false;
-  String? _notice;
+  bool _saving = false;
+  String? _notice, _nameError, _priceError, _saveError, _draftWishId;
   bool _needsKey = false;
-  String? _clipboardShareText;
-  String? _clipboardPlatform;
 
   bool get _isEditing => widget.initialWish != null;
 
@@ -462,13 +592,10 @@ class _AddWishSheetBodyState extends State<_AddWishSheetBody> {
   void initState() {
     super.initState();
     final w = widget.initialWish;
+    final initialLink = widget.initialLinkText?.trim() ?? '';
     if (w != null) {
       _nameCtrl.text = w.name;
-      if (w.price > 0) {
-        _priceCtrl.text = w.price == w.price.roundToDouble()
-            ? w.price.round().toString()
-            : w.price.toStringAsFixed(2);
-      }
+      _priceCtrl.text = formatPriceInput(w.price);
       _brand = w.brand.isEmpty ? '心愿' : w.brand;
       if (widget.vm.itemCategories.contains(w.category)) _category = w.category;
       _coolDays = w.coolDays;
@@ -476,14 +603,18 @@ class _AddWishSheetBodyState extends State<_AddWishSheetBody> {
       final url = _extractUrlFromReason(w.reason);
       if (url != null) _sourceUrl = url;
       _reasonCtrl.text = _displayReasonWithoutUrl(w.reason);
-    } else if (widget.initialLinkText != null &&
-        widget.initialLinkText!.trim().isNotEmpty) {
-      _linkCtrl.text = widget.initialLinkText!.trim();
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        _pasteAndParse(widget.initialLinkText!.trim());
-      });
-    } else {
-      _checkClipboard();
+    } else if (initialLink.isNotEmpty) {
+      // Prefill only; never auto-submit link text before explicit user action.
+      _linkCtrl.text = initialLink;
+      _platform = _detectEcommercePlatform(initialLink) ?? '';
+      _notice =
+          widget.initialNotice ??
+          (_platform.isNotEmpty
+              ? '已预填「$_platform」分享内容，核对后点「解析商品」'
+              : '已预填内容，请确认为商品链接或口令后再点「解析商品」');
+    } else if (widget.initialNotice != null &&
+        widget.initialNotice!.trim().isNotEmpty) {
+      _notice = widget.initialNotice!.trim();
     }
   }
 
@@ -496,37 +627,53 @@ class _AddWishSheetBodyState extends State<_AddWishSheetBody> {
     super.dispose();
   }
 
-  Future<void> _checkClipboard() async {
+  Future<void> _pasteLinkFromClipboard() async {
+    if (_parsing || _drawingSticker || _saving) return;
     try {
-      final data = await Clipboard.getData('text/plain');
+      final data = await Clipboard.getData(Clipboard.kTextPlain);
+      if (!mounted) return;
       final raw = data?.text?.trim() ?? '';
-      if (raw.isEmpty || raw.length > 600) return;
-      final plat = _detectEcommercePlatform(raw);
-      if (plat != null && mounted) {
-        setState(() {
-          _clipboardShareText = raw;
-          _clipboardPlatform = plat;
-        });
-      }
-    } catch (_) {}
-  }
-
-  Future<void> _pasteAndParse([String? overrideText]) async {
-    String raw = (overrideText ?? _linkCtrl.text).trim();
-    if (raw.isEmpty) {
-      final data = await Clipboard.getData('text/plain');
-      raw = data?.text?.trim() ?? '';
       if (raw.isEmpty) {
-        setState(() => _notice = '剪贴板为空，请先去小红书/得物/抖音/闲鱼/京东/淘宝/转转复制商品分享口令或链接');
+        setState(() {
+          _needsKey = false;
+          _notice = '剪贴板为空，请先复制商品分享口令或链接，或直接手动输入';
+        });
         return;
       }
+      final plat = _detectEcommercePlatform(raw);
+      setState(() {
+        _linkCtrl.text = raw;
+        _linkCtrl.selection = TextSelection.collapsed(offset: raw.length);
+        _platform = plat ?? '';
+        _needsKey = false;
+        _notice = plat != null
+            ? '已粘贴「$plat」分享内容，核对后点「解析商品」'
+            : '已粘贴剪贴板内容，请确认为商品链接或口令后再点「解析商品」';
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _needsKey = false;
+        _notice = '无法读取剪贴板，请检查系统权限或在输入框中手动粘贴';
+      });
     }
-    _linkCtrl.text = raw;
+  }
+
+  Future<void> _parseLink() async {
+    if (_parsing || _drawingSticker || _saving) return;
+    final raw = _linkCtrl.text.trim();
+    if (raw.isEmpty) {
+      setState(() {
+        _needsKey = false;
+        _notice = '请先粘贴或输入商品分享口令或链接，再点「解析商品」';
+      });
+      return;
+    }
 
     if (!widget.vm.serverConfig.isConfigured) {
       setState(() {
         _needsKey = true;
-        _notice = '请先绑定个人服务器并配置 Gemini API Key，即可自动解析电商链接';
+        _notice = '请先绑定个人服务器并配置 Gemini API Key，才能将链接发往服务器解析';
       });
       return;
     }
@@ -535,17 +682,28 @@ class _AddWishSheetBodyState extends State<_AddWishSheetBody> {
       _parsing = true;
       _notice = null;
       _needsKey = false;
-      _clipboardShareText = null;
     });
 
     try {
-      final res = await widget.vm.parseEcommerceLink(raw, generateSticker: true);
+      final res = await widget.vm.parseEcommerceLink(
+        raw,
+        generateSticker: true,
+      );
       if (!mounted) return;
       setState(() {
-        if (res.name.isNotEmpty) _nameCtrl.text = res.name;
-        if (res.price > 0) _priceCtrl.text = res.price.round().toString();
+        if (res.name.isNotEmpty) {
+          _nameCtrl.text = res.name;
+          _nameError = null;
+        }
+        final priceText = formatPriceInput(res.price);
+        if (priceText.isNotEmpty) {
+          _priceCtrl.text = priceText;
+          _priceError = null;
+        }
         if (res.brand.isNotEmpty) _brand = res.brand;
-        if (kItemCategories.contains(res.category)) _category = res.category;
+        if (widget.vm.itemCategories.contains(res.category)) {
+          _category = res.category;
+        }
         _platform = res.platform;
         _sourceUrl = res.sourceUrl;
         if (res.stickerUrl.isNotEmpty) {
@@ -565,17 +723,16 @@ class _AddWishSheetBodyState extends State<_AddWishSheetBody> {
         _notice = res.warning.isNotEmpty
             ? res.warning
             : (res.contentFetched && res.imageFetched
-                ? '已抓取${res.platform}商品页图文与实拍图，并生成同款手绘贴纸'
-                : '已从${res.platform}链接自动填好信息并绘制手绘贴纸');
+                  ? '已解析${res.platform}商品页图文与实拍图，并生成同款手绘贴纸'
+                  : '已从${res.platform}链接填好信息并绘制手绘贴纸');
       });
     } catch (e) {
       if (!mounted) return;
-      final msg = e.toString();
       setState(() {
-        _needsKey = msg.contains('412') || msg.contains('GEMINI_API_KEY');
+        _needsKey = isMissingAiKeyError(e);
         _notice = _needsKey
             ? '尚未配置 Gemini API Key，先在设置中填入即可解析链接'
-            : '链接解析暂未成功：$msg';
+            : formatItemSaveError(e, fallback: '链接解析暂未成功，请检查链接或稍后重试');
       });
     } finally {
       if (mounted) setState(() => _parsing = false);
@@ -583,6 +740,7 @@ class _AddWishSheetBodyState extends State<_AddWishSheetBody> {
   }
 
   Future<void> _drawStickerForWish() async {
+    if (_drawingSticker || _saving) return;
     final name = _nameCtrl.text.trim();
     if (name.isEmpty) {
       setState(() => _notice = '先输入心仪物品名称，再生成手绘贴纸');
@@ -605,51 +763,79 @@ class _AddWishSheetBodyState extends State<_AddWishSheetBody> {
         });
       }
     } catch (e) {
-      if (mounted) setState(() => _notice = '生成贴纸失败：$e');
+      if (mounted) {
+        setState(
+          () => _notice = formatItemSaveError(e, fallback: '生成手绘贴纸失败，请稍后重试'),
+        );
+      }
     } finally {
       if (mounted) setState(() => _drawingSticker = false);
     }
   }
 
   Future<void> _save() async {
+    if (_saving || _parsing || _drawingSticker) return;
+    final v = validateWishInput(_nameCtrl.text, _priceCtrl.text);
+    if (v.nameError != null || !v.price.isValid) {
+      setState(() {
+        _nameError = v.nameError;
+        _priceError = v.price.error;
+        _saveError = null;
+      });
+      return;
+    }
     final name = _nameCtrl.text.trim();
-    if (name.isEmpty) return;
-    final price = double.tryParse(_priceCtrl.text.trim()) ?? 0;
     var reason = _reasonCtrl.text.trim();
     if (_sourceUrl.isNotEmpty && !reason.contains(_sourceUrl)) {
       reason = reason.isEmpty ? _sourceUrl : '$reason $_sourceUrl';
     }
     final existing = widget.initialWish;
-    await widget.vm.addWish(
-      existing != null
-          ? existing.copyWith(
-              name: name,
-              brand: _brand.isEmpty ? '心愿' : _brand,
-              category: _category,
-              price: price,
-              coolDays: _coolDays,
-              reason: reason,
-              imageUrl: _imageUrl,
-            )
-          : WishItem(
-              id: 'ws_${DateTime.now().millisecondsSinceEpoch}',
-              name: name,
-              brand: _brand.isEmpty ? '心愿' : _brand,
-              category: _category,
-              price: price,
-              createdDate: formatTodayIso(),
-              coolDays: _coolDays,
-              reason: reason,
-              imageUrl: _imageUrl,
-            ),
-    );
-    if (mounted) Navigator.pop(context);
+    // Reuse the same generated ID across retries to avoid duplicate wishes.
+    final wishId =
+        existing?.id ??
+        (_draftWishId ??= 'ws_${DateTime.now().millisecondsSinceEpoch}');
+    setState(() {
+      _nameError = _priceError = _saveError = null;
+      _saving = true;
+    });
+    var saved = false;
+    try {
+      await widget.vm.addWish(
+        existing != null
+            ? existing.copyWith(
+                name: name,
+                brand: _brand.isEmpty ? '心愿' : _brand,
+                category: _category,
+                price: v.price.value!,
+                coolDays: _coolDays,
+                reason: reason,
+                imageUrl: _imageUrl,
+              )
+            : WishItem(
+                id: wishId,
+                name: name,
+                brand: _brand.isEmpty ? '心愿' : _brand,
+                category: _category,
+                price: v.price.value!,
+                createdDate: formatTodayIso(),
+                coolDays: _coolDays,
+                reason: reason,
+                imageUrl: _imageUrl,
+              ),
+      );
+      saved = true;
+      if (mounted) Navigator.pop(context);
+    } catch (e) {
+      if (mounted) setState(() => _saveError = formatItemSaveError(e));
+    } finally {
+      if (!saved && mounted) setState(() => _saving = false);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final c = context.g;
-    final busy = _parsing || _drawingSticker;
+    final busy = _parsing || _drawingSticker || _saving;
 
     return SingleChildScrollView(
       padding: EdgeInsets.fromLTRB(
@@ -670,48 +856,49 @@ class _AddWishSheetBodyState extends State<_AddWishSheetBody> {
                 onPressed: () => Navigator.pop(context),
                 child: Text('取消', style: TextStyle(color: c.inkSecondary)),
               ),
-              Text(_isEditing ? '编辑心愿' : '添加心愿',
+              Flexible(
+                child: Text(
+                  _isEditing ? '编辑心愿' : '添加心愿',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                      fontSize: 15, fontWeight: FontWeight.w600, color: c.ink)),
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                    color: c.ink,
+                  ),
+                ),
+              ),
               TextButton(
                 onPressed: busy ? null : _save,
-                child: Text('保存',
-                    style: TextStyle(fontWeight: FontWeight.w600, color: c.ink)),
+                child: Text(
+                  _saving ? '保存中' : '保存',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w600,
+                    color: busy ? c.inkTertiary : c.ink,
+                  ),
+                ),
               ),
             ],
           ),
-          const SizedBox(height: 6),
-
-          // Auto-detected clipboard banner
-          if (_clipboardShareText != null && !busy) ...[
-            GestureDetector(
-              onTap: () => _pasteAndParse(_clipboardShareText),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                decoration: BoxDecoration(
-                  color: c.sage.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(12),
+          if (_saveError != null)
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    _saveError!,
+                    style: TextStyle(fontSize: 12, color: c.crimson),
+                  ),
                 ),
-                child: Row(
-                  children: [
-                    Icon(Icons.content_paste_go_rounded, size: 16, color: c.sage),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        '检测到剪贴板里的「$_clipboardPlatform」商品链接 · 点此一键解析',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w500,
-                          color: c.sage,
-                        ),
-                      ),
-                    ),
-                  ],
+                TextButton(
+                  onPressed: busy ? null : _save,
+                  child: Text(
+                    '重试',
+                    style: TextStyle(fontSize: 12, color: c.crimson),
+                  ),
                 ),
-              ),
+              ],
             ),
-            const SizedBox(height: 10),
-          ],
+          const SizedBox(height: 6),
 
           // E-commerce Link / Share Copy Import Box
           Container(
@@ -727,46 +914,84 @@ class _AddWishSheetBodyState extends State<_AddWishSheetBody> {
                   controller: _linkCtrl,
                   minLines: 1,
                   maxLines: 3,
+                  onChanged: (v) {
+                    final next = _detectEcommercePlatform(v) ?? '';
+                    if (next != _platform) {
+                      setState(() => _platform = next);
+                    }
+                  },
                   style: TextStyle(fontSize: 13, color: c.ink),
                   decoration: InputDecoration(
-                    hintText: '粘贴小红书 / 得物 / 抖音 / 闲鱼 / 京东 / 淘宝 / 转转分享口令或链接',
+                    hintText: '粘贴或输入小红书 / 得物 / 抖音 / 闲鱼 / 京东 / 淘宝 / 转转分享口令或链接',
                     hintStyle: TextStyle(fontSize: 12.5, color: c.inkTertiary),
                     isDense: true,
                     border: InputBorder.none,
-                    contentPadding:
-                        const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 4,
+                      vertical: 4,
+                    ),
                   ),
                 ),
                 const SizedBox(height: 6),
+                Text(
+                  _platform.isNotEmpty
+                      ? '已识别来源：$_platform · 仅在点「解析商品」时发往你的服务器并经 Gemini 解析'
+                      : '仅在点「解析商品」时将输入框内容发往你的服务器并经 Gemini 解析',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    height: 1.35,
+                    color: c.inkTertiary,
+                  ),
+                ),
+                const SizedBox(height: 8),
                 Row(
                   children: [
-                    Text(
-                      _platform.isNotEmpty
-                          ? '已识别来源：$_platform'
-                          : '支持 小红书 · 得物 · 抖音 · 闲鱼 · 京东 · 淘宝 · 转转',
-                      style: TextStyle(fontSize: 11.5, color: c.inkTertiary),
-                    ),
-                    const Spacer(),
-                    SizedBox(
-                      height: 32,
-                      child: FilledButton.icon(
-                        style: FilledButton.styleFrom(
-                          backgroundColor: c.actionBg,
-                          foregroundColor: c.actionFg,
-                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: c.ink,
+                          backgroundColor: c.surface,
+                          side: BorderSide(color: c.hairline, width: 0.8),
+                          minimumSize: const Size(0, 34),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 6,
+                          ),
                           shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(9),
                           ),
                         ),
-                        onPressed: busy ? null : () => _pasteAndParse(),
-                        icon: Icon(
-                          _linkCtrl.text.trim().isEmpty
-                              ? Icons.content_paste_rounded
-                              : Icons.auto_awesome_outlined,
-                          size: 14,
+                        onPressed: busy ? null : _pasteLinkFromClipboard,
+                        icon: const Icon(Icons.content_paste_rounded, size: 14),
+                        label: const Text(
+                          '粘贴',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 12),
                         ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: c.actionBg,
+                          foregroundColor: c.actionFg,
+                          minimumSize: const Size(0, 34),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 6,
+                          ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(9),
+                          ),
+                        ),
+                        onPressed: busy ? null : _parseLink,
+                        icon: const Icon(Icons.auto_awesome_outlined, size: 14),
                         label: Text(
-                          _parsing ? '解析中...' : '粘贴并解析',
+                          _parsing ? '解析中...' : '解析商品',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: const TextStyle(fontSize: 12),
                         ),
                       ),
@@ -802,7 +1027,8 @@ class _AddWishSheetBodyState extends State<_AddWishSheetBody> {
                     ),
                   ),
                 ),
-                if (_needsKey)
+                if (_needsKey) ...[
+                  const SizedBox(width: 8),
                   GestureDetector(
                     onTap: () {
                       Navigator.pop(context);
@@ -821,6 +1047,7 @@ class _AddWishSheetBodyState extends State<_AddWishSheetBody> {
                       ),
                     ),
                   ),
+                ],
               ],
             ),
           ],
@@ -829,6 +1056,7 @@ class _AddWishSheetBodyState extends State<_AddWishSheetBody> {
 
           // Sticker preview + Name input
           Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               GestureDetector(
                 onTap: busy ? null : _drawStickerForWish,
@@ -850,12 +1078,19 @@ class _AddWishSheetBodyState extends State<_AddWishSheetBody> {
                           child: Column(
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
-                              Icon(Icons.brush_outlined,
-                                  size: 18, color: c.inkTertiary),
+                              Icon(
+                                Icons.brush_outlined,
+                                size: 18,
+                                color: c.inkTertiary,
+                              ),
                               const SizedBox(height: 2),
-                              Text('手绘',
-                                  style: TextStyle(
-                                      fontSize: 10.5, color: c.inkTertiary)),
+                              Text(
+                                '手绘',
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  color: c.inkTertiary,
+                                ),
+                              ),
                             ],
                           ),
                         ),
@@ -865,9 +1100,15 @@ class _AddWishSheetBodyState extends State<_AddWishSheetBody> {
               Expanded(
                 child: TextField(
                   controller: _nameCtrl,
+                  onChanged: (v) {
+                    if (_nameError != null && v.trim().isNotEmpty) {
+                      setState(() => _nameError = null);
+                    }
+                  },
                   style: TextStyle(fontSize: 14.5, color: c.ink),
                   decoration: InputDecoration(
                     hintText: '心仪物品名称',
+                    errorText: _nameError,
                     filled: true,
                     fillColor: c.surfaceSubtle,
                     border: OutlineInputBorder(
@@ -882,10 +1123,16 @@ class _AddWishSheetBodyState extends State<_AddWishSheetBody> {
           const SizedBox(height: 10),
           TextField(
             controller: _priceCtrl,
+            onChanged: (v) {
+              if (_priceError != null && parseItemPriceInput(v).isValid) {
+                setState(() => _priceError = null);
+              }
+            },
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
             style: TextStyle(fontSize: 14.5, color: c.ink),
             decoration: InputDecoration(
               hintText: '预算价格 (¥)',
+              errorText: _priceError,
               filled: true,
               fillColor: c.surfaceSubtle,
               border: OutlineInputBorder(
@@ -931,17 +1178,16 @@ class _AddWishSheetBodyState extends State<_AddWishSheetBody> {
             }).toList(),
           ),
           const SizedBox(height: 8),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
+          Wrap(
+            alignment: WrapAlignment.center,
+            spacing: 8,
+            runSpacing: 6,
             children: [7, 14, 30]
                 .map(
-                  (d) => Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 4),
-                    child: ChoiceChip(
-                      label: Text('冷静 $d 天'),
-                      selected: _coolDays == d,
-                      onSelected: (_) => setState(() => _coolDays = d),
-                    ),
+                  (d) => ChoiceChip(
+                    label: Text('冷静 $d 天'),
+                    selected: _coolDays == d,
+                    onSelected: (_) => setState(() => _coolDays = d),
                   ),
                 )
                 .toList(),

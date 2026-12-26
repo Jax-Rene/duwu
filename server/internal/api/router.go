@@ -3,8 +3,11 @@ package api
 import (
 	"crypto/subtle"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 
+	"github.com/duwu/server/internal/config"
 	"github.com/duwu/server/internal/web"
 )
 
@@ -12,8 +15,20 @@ type RouterOptions struct {
 	PublicUploads bool
 }
 
+var allowedUploadContentTypes = map[string]string{
+	".jpg":  "image/jpeg",
+	".jpeg": "image/jpeg",
+	".png":  "image/png",
+	".webp": "image/webp",
+	".gif":  "image/gif",
+	".bmp":  "image/bmp",
+	".avif": "image/avif",
+	".heic": "image/heic",
+	".heif": "image/heif",
+}
+
 func NewRouter(h *Handler, apiToken, uploadDir string) http.Handler {
-	return NewRouterWithOptions(h, apiToken, uploadDir, RouterOptions{PublicUploads: true})
+	return NewRouterWithOptions(h, apiToken, uploadDir, RouterOptions{})
 }
 
 func NewRouterWithOptions(h *Handler, apiToken, uploadDir string, opts RouterOptions) http.Handler {
@@ -31,20 +46,14 @@ func NewRouterWithOptions(h *Handler, apiToken, uploadDir string, opts RouterOpt
 	mux.HandleFunc("GET /app-update/latest.apk", updater.LatestAPK)
 	mux.HandleFunc("GET /app-update/download/{tag}/{file}", updater.DownloadAPK)
 
-	// Static uploaded product photos (immutable content-addressed filenames)
-	fileServer := http.FileServer(http.Dir(uploadDir))
-	uploadsHandler := http.StripPrefix("/uploads/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if opts.PublicUploads {
-			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-		} else {
-			w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
-		}
-		fileServer.ServeHTTP(w, r)
-	}))
-	if opts.PublicUploads || apiToken == "" {
+	// Uploaded product photos (flat image files only; directory indexes disabled)
+	uploadsHandler := newUploadsHandler(uploadDir, opts.PublicUploads)
+	if opts.PublicUploads {
+		mux.Handle("GET /uploads", http.NotFoundHandler())
 		mux.Handle("GET /uploads/", uploadsHandler)
 	} else {
-		mux.Handle("GET /uploads/", tokenAuthMiddleware(apiToken, true, uploadsHandler))
+		mux.Handle("GET /uploads", tokenAuthMiddleware(apiToken, http.NotFoundHandler()))
+		mux.Handle("GET /uploads/", tokenAuthMiddleware(apiToken, uploadsHandler))
 	}
 
 	// Authenticated API v1 routes
@@ -83,25 +92,92 @@ func NewRouterWithOptions(h *Handler, apiToken, uploadDir string, opts RouterOpt
 	apiMux.HandleFunc("POST /api/v1/backup/import-zip", h.ImportBackupZip)
 	apiMux.HandleFunc("POST /api/v1/maintenance/cleanup-uploads", h.CleanupOrphanUploads)
 
-	mux.Handle("/api/v1/", tokenAuthMiddleware(apiToken, false, apiMux))
+	mux.Handle("/api/v1/", tokenAuthMiddleware(apiToken, apiMux))
 
 	return corsMiddleware(mux)
 }
 
-func tokenAuthMiddleware(token string, allowQuery bool, next http.Handler) http.Handler {
+func newUploadsHandler(uploadDir string, publicUploads bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if token == "" {
-			next.ServeHTTP(w, r)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+
+		if !strings.HasPrefix(r.URL.Path, "/uploads/") {
+			http.NotFound(w, r)
 			return
 		}
-		var given string
+		name := strings.TrimPrefix(r.URL.Path, "/uploads/")
+		if !isSafeUploadFilename(name) {
+			http.NotFound(w, r)
+			return
+		}
+		contentType, ok := allowedUploadContentTypes[strings.ToLower(filepath.Ext(name))]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+
+		fullPath := filepath.Join(uploadDir, name)
+		info, err := os.Lstat(fullPath)
+		if err != nil || !info.Mode().IsRegular() {
+			http.NotFound(w, r)
+			return
+		}
+		f, err := os.Open(fullPath)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		defer f.Close()
+
+		stat, err := f.Stat()
+		if err != nil || !stat.Mode().IsRegular() {
+			http.NotFound(w, r)
+			return
+		}
+
+		w.Header().Set("Content-Type", contentType)
+		if publicUploads {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			w.Header().Set("Cache-Control", "private, no-store")
+			w.Header().Set("Vary", "Authorization")
+		}
+		http.ServeContent(w, r, name, stat.ModTime(), f)
+	})
+}
+
+func isSafeUploadFilename(name string) bool {
+	if name == "" || name == "." || name == ".." {
+		return false
+	}
+	if strings.HasPrefix(name, ".") {
+		return false
+	}
+	if strings.ContainsAny(name, "/\\\x00") {
+		return false
+	}
+	return filepath.Base(name) == name
+}
+
+func tokenAuthMiddleware(token string, next http.Handler) http.Handler {
+	tokenErr := config.ValidateAPIToken(token)
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
+		w.Header().Set("Vary", "Authorization")
+
+		if tokenErr != nil {
+			writeError(w, http.StatusUnauthorized, "api token is not configured")
+			return
+		}
+
 		auth := r.Header.Get("Authorization")
 		const prefix = "Bearer "
-		if strings.HasPrefix(auth, prefix) {
-			given = strings.TrimPrefix(auth, prefix)
-		} else if allowQuery {
-			given = r.URL.Query().Get("token")
+		if !strings.HasPrefix(auth, prefix) {
+			writeError(w, http.StatusUnauthorized, "missing bearer token")
+			return
 		}
+		given := strings.TrimPrefix(auth, prefix)
 		if given == "" {
 			writeError(w, http.StatusUnauthorized, "missing bearer token")
 			return
