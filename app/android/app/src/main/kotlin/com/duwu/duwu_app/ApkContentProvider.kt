@@ -15,15 +15,25 @@ class ApkContentProvider : ContentProvider() {
 
     private fun resolveFile(uri: Uri): File {
         val ctx = context ?: throw FileNotFoundException("No context")
-        val name = uri.lastPathSegment ?: throw FileNotFoundException("Missing filename")
-        for (dirName in listOf("shares", "updates")) {
-            val baseDir = File(ctx.cacheDir, dirName).canonicalFile
+        val segments = uri.pathSegments
+        // Serve update APKs strictly from cacheDir/updates and never from shares.
+        if (segments.size == 2 && segments[0] == UpdateApkVerifier.UPDATES_DIR_NAME) {
+            return UpdateApkVerifier.resolveUpdateApkByName(ctx.cacheDir, segments[1])
+                ?: throw FileNotFoundException("Update package not found")
+        }
+        if (segments.size == 1) {
+            val name = segments[0]
+            if (name.endsWith(".apk", ignoreCase = true)) {
+                return UpdateApkVerifier.resolveUpdateApkByName(ctx.cacheDir, name)
+                    ?: throw FileNotFoundException("Update package not found")
+            }
+            val baseDir = File(ctx.cacheDir, "shares").canonicalFile
             val target = File(baseDir, name).canonicalFile
-            if (target.path.startsWith(baseDir.path + File.separator) && target.exists()) {
+            if (target.parentFile == baseDir && target.isFile) {
                 return target
             }
         }
-        throw FileNotFoundException("File not found: $name")
+        throw FileNotFoundException("File not found")
     }
 
     override fun query(
@@ -66,6 +76,9 @@ class ApkContentProvider : ContentProvider() {
     ): Int = 0
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+        if (mode != "r") {
+            throw SecurityException("Write mode is not supported")
+        }
         val file = resolveFile(uri)
         return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
     }

@@ -252,6 +252,7 @@ class _HomeShellState extends State<HomeShell> {
   Future<void> _silentCheckUpdate() async {
     final update = await _updateService.checkForUpdate(
       configuredServerUrl: widget.vm.serverConfig.baseUrl,
+      allowInsecureLanHttp: widget.vm.serverConfig.allowInsecureLanHttp,
     );
     if (update != null && mounted) {
       await showAppUpdateSheet(

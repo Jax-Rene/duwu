@@ -1017,7 +1017,16 @@ void main() {
         );
 
         // Re-tapping the already-selected chip is a no-op and preserves result & feedback.
-        await tapInSheet('闲鱼');
+        final currentPlatform = find.ancestor(
+          of: inSheet('闲鱼'),
+          matching: find.byType(ChoiceChip),
+        );
+        await tester.ensureVisible(currentPlatform);
+        await tester.pumpAndSettle();
+        expect(currentPlatform.hitTestable(), findsOneWidget);
+        expect(tester.widget<ChoiceChip>(currentPlatform).selected, isTrue);
+        await tester.tap(currentPlatform);
+        await tester.pumpAndSettle();
         expect(inSheet(_resaleFixture.title), findsOneWidget);
         expect(successInSheet, findsOneWidget);
         expect(generateRequests.length, 1);

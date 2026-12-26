@@ -24,6 +24,9 @@ enum _LocalClearRisk {
   unboundLocalOnly,
   credentialsLocked,
   unsyncedLocalData,
+  publicHttpSyncDisabled,
+  lanHttpSyncDisabled,
+  invalidServerSyncDisabled,
 }
 
 class SettingsPage extends StatefulWidget {
@@ -700,6 +703,7 @@ class _SettingsPageState extends State<SettingsPage> {
     try {
       final update = await _updateService.checkForUpdate(
         configuredServerUrl: widget.vm.serverConfig.baseUrl,
+        allowInsecureLanHttp: widget.vm.serverConfig.allowInsecureLanHttp,
         ignoreSkipped: true,
       );
       if (!mounted) return;
@@ -1083,9 +1087,18 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
+  ServerUrlValidation? _validateConfiguredServer(AppViewModel vm) =>
+      vm.serverConfig.isConfigured
+      ? validateServerUrl(
+          vm.serverConfig.baseUrl,
+          allowInsecureLanHttp: vm.serverConfig.allowInsecureLanHttp,
+        )
+      : null;
+
   bool _isCacheOnlyLocalState(AppViewModel vm) =>
       vm.serverConfig.isConfigured &&
       !vm.isServerCredentialsLocked &&
+      (_validateConfiguredServer(vm)?.isAllowed ?? false) &&
       vm.pendingSyncCount == 0 &&
       vm.unuploadedLocalMediaCount == 0;
 
@@ -1101,6 +1114,16 @@ class _SettingsPageState extends State<SettingsPage> {
     }
     if (vm.pendingSyncCount > 0 || vm.unuploadedLocalMediaCount > 0) {
       return _LocalClearRisk.unsyncedLocalData;
+    }
+    final validation = _validateConfiguredServer(vm);
+    if (validation != null && !validation.isAllowed) {
+      return switch (validation.status) {
+        ServerUrlStatus.publicHttpRejected =>
+          _LocalClearRisk.publicHttpSyncDisabled,
+        ServerUrlStatus.requiresLanHttpConfirmation =>
+          _LocalClearRisk.lanHttpSyncDisabled,
+        _ => _LocalClearRisk.invalidServerSyncDisabled,
+      };
     }
     return _LocalClearRisk.safeCacheOnly;
   }
@@ -1144,6 +1167,12 @@ class _SettingsPageState extends State<SettingsPage> {
       _LocalClearRisk.credentialsLocked =>
         '凭证受限，无法确认服务器上的副本。继续永久清空将同时解除已失效的服务器绑定，之后可重新绑定服务器或导入备份；建议先备份或尝试恢复原连接。',
       _LocalClearRisk.unsyncedLocalData => '还有 $pending 条变更和 $media 张本地图片未同步。',
+      _LocalClearRisk.publicHttpSyncDisabled =>
+        '当前公网 HTTP 已暂停同步，清空后无法下拉刷新恢复。请先改用 HTTPS 并确认服务端数据，或先导出备份。',
+      _LocalClearRisk.lanHttpSyncDisabled =>
+        '局域网明文 HTTP 尚未确认，当前已暂停同步，清空后无法直接下拉刷新恢复。请先确认连接或改用 HTTPS，或先导出备份。',
+      _LocalClearRisk.invalidServerSyncDisabled =>
+        '当前服务器地址无效，已暂停同步，清空后无法下拉刷新恢复。请先修正地址并同步，或先导出备份。',
       _LocalClearRisk.syncingBlocked => '',
     };
     var confirmed = cacheOnly;
@@ -1316,12 +1345,7 @@ class _SettingsPageState extends State<SettingsPage> {
       listenable: vm,
       builder: (context, _) {
         final reminders = vm.reminderSettings;
-        final serverValidation = vm.serverConfig.isConfigured
-            ? validateServerUrl(
-                vm.serverConfig.baseUrl,
-                allowInsecureLanHttp: vm.serverConfig.allowInsecureLanHttp,
-              )
-            : null;
+        final serverValidation = _validateConfiguredServer(vm);
         final serverHeaderStatus = _resolveServerHeaderStatus(
           vm,
           serverValidation,

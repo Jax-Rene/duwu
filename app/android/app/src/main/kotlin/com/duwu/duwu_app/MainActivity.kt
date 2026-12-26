@@ -21,6 +21,7 @@ import android.os.Environment
 import android.os.PersistableBundle
 import android.provider.MediaStore
 import android.provider.Settings
+import android.widget.Toast
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -35,12 +36,16 @@ class MainActivity : FlutterActivity() {
     private var pendingApkPath: String? = null
     private var initialSharePayload: Map<String, String>? = null
     private var isFlutterShareReady: Boolean = false
+    private var installerChannel: MethodChannel? = null
     private var nativeChannel: MethodChannel? = null
     private var pendingNotificationResult: MethodChannel.Result? = null
     private val imageExecutor = Executors.newSingleThreadExecutor()
+    private val installExecutor = Executors.newSingleThreadExecutor()
+    private var installInFlight = false
     private val activeShareSeq = AtomicLong(0L)
     @Volatile
     private var isActivityDestroyed = false
+    private var isActivityResumed = false
 
     companion object {
         private const val REQ_POST_NOTIFICATIONS = 2001
@@ -82,11 +87,11 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.duwu.app/installer")
-            .setMethodCallHandler { call, result ->
+        installerChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.duwu.app/installer").also { ch ->
+            ch.setMethodCallHandler { call, result ->
                 when (call.method) {
                     "getAppMeta" -> {
-                        val updatesDir = File(cacheDir, "updates").apply { mkdirs() }
+                        val updatesDir = File(cacheDir, UpdateApkVerifier.UPDATES_DIR_NAME).apply { mkdirs() }
                         val pkgInfo = packageManager.getPackageInfo(packageName, 0)
                         val abi = Build.SUPPORTED_ABIS.firstOrNull() ?: ""
                         result.success(
@@ -100,15 +105,19 @@ class MainActivity : FlutterActivity() {
                     "installApk" -> {
                         val path = call.argument<String>("path")
                         if (path.isNullOrBlank()) {
-                            result.error("INVALID_PATH", "APK path is empty", null)
+                            result.error(
+                                UpdateApkVerifier.ERROR_INVALID_APK,
+                                "安装包路径无效，请重新下载后重试",
+                                null,
+                            )
                             return@setMethodCallHandler
                         }
-                        val status = triggerInstall(path)
-                        result.success(status)
+                        triggerInstallAsync(path, result)
                     }
                     else -> result.notImplemented()
                 }
             }
+        }
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.duwu.app/share")
             .setMethodCallHandler { call, result ->
@@ -297,6 +306,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        installerChannel?.setMethodCallHandler(null)
+        installerChannel = null
         nativeChannel?.setMethodCallHandler(null)
         nativeChannel = null
         isFlutterShareReady = false
@@ -758,24 +769,37 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         isActivityDestroyed = true
+        isActivityResumed = false
+        pendingApkPath = null
         activeShareSeq.incrementAndGet()
         clearPendingInitialShare()
         isFlutterShareReady = false
+        installerChannel?.setMethodCallHandler(null)
+        installerChannel = null
         nativeChannel?.setMethodCallHandler(null)
         nativeChannel = null
+        installExecutor.shutdownNow()
         imageExecutor.shutdownNow()
         super.onDestroy()
     }
 
+    override fun onPause() {
+        isActivityResumed = false
+        super.onPause()
+    }
+
     override fun onResume() {
         super.onResume()
+        isActivityResumed = true
         val pending = pendingApkPath
-        if (pending != null &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-            packageManager.canRequestPackageInstalls()
-        ) {
+        if (pending != null) {
+            // Always consume pending path on return so denied permission never auto-launches later.
             pendingApkPath = null
-            launchPackageInstaller(pending)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                packageManager.canRequestPackageInstalls()
+            ) {
+                triggerInstallAsync(pending, null)
+            }
         }
     }
 
@@ -878,34 +902,102 @@ class MainActivity : FlutterActivity() {
         startActivity(chooser)
     }
 
-    private fun triggerInstall(path: String): String {
-        val file = File(path)
-        if (!file.exists()) return "FILE_NOT_FOUND"
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-            !packageManager.canRequestPackageInstalls()
-        ) {
-            pendingApkPath = path
-            val intent = Intent(
-                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                Uri.parse("package:$packageName")
-            ).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    // Use the same verification before requesting permission and upon returning
+    // from Settings. Only the initial request has a pending Flutter result.
+    private fun triggerInstallAsync(path: String, result: MethodChannel.Result?) {
+        fun fail(message: String, code: String = UpdateApkVerifier.ERROR_INSTALL_FAILED) {
+            if (result != null) {
+                result.error(code, message, null)
+            } else if (isActivityResumed) {
+                Toast.makeText(applicationContext, message, Toast.LENGTH_SHORT).show()
             }
-            startActivity(intent)
-            return "NEED_PERMISSION"
+        }
+        if (installInFlight) {
+            fail("安装请求正在处理中，请稍候", UpdateApkVerifier.ERROR_INSTALL_IN_PROGRESS)
+            return
+        }
+        if (isActivityDestroyed || isDestroyed || isFinishing || !isActivityResumed) {
+            fail("请回到渡物后重新尝试安装", UpdateApkVerifier.ERROR_NOT_RESUMED)
+            return
+        }
+        if (installExecutor.isShutdown) {
+            fail("暂时无法安装，请稍后重试", UpdateApkVerifier.ERROR_INSTALL_FAILED)
+            return
         }
         pendingApkPath = null
-        launchPackageInstaller(path)
-        return "LAUNCHED"
+        installInFlight = true
+        val appContext = applicationContext
+        // Executor submission and shutdown, as well as the busy flag, are main-thread only.
+        installExecutor.execute {
+            val apk = try {
+                UpdateApkVerifier.verify(appContext, path)
+            } catch (_: Exception) {
+                null
+            }
+            runOnUiThread {
+                installInFlight = false
+                if (isActivityDestroyed || isDestroyed || isFinishing || installerChannel == null) {
+                    return@runOnUiThread
+                }
+                when {
+                    apk == null -> fail(
+                        "安装包校验未通过，请重新下载",
+                        UpdateApkVerifier.ERROR_INVALID_APK,
+                    )
+                    !isActivityResumed -> fail(
+                        "请回到渡物后重新尝试安装",
+                        UpdateApkVerifier.ERROR_NOT_RESUMED,
+                    )
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                        !packageManager.canRequestPackageInstalls() -> {
+                        if (result != null && launchInstallPermissionSettings()) {
+                            pendingApkPath = apk.path
+                            result.success("NEED_PERMISSION")
+                        } else {
+                            fail("请检查安装权限后重试", UpdateApkVerifier.ERROR_INSTALL_FAILED)
+                        }
+                    }
+                    launchPackageInstaller(apk) -> result?.success("LAUNCHED")
+                    else -> fail("暂时无法打开系统安装器，请稍后重试", UpdateApkVerifier.ERROR_INSTALL_FAILED)
+                }
+            }
+        }
     }
 
-    private fun launchPackageInstaller(path: String) {
-        val file = File(path)
-        val uri = Uri.parse("content://$packageName.apkprovider/${file.name}")
+    private fun launchInstallPermissionSettings(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+        // Launch in the current Activity task so FLAG_ACTIVITY_NEW_TASK does not
+        // bring an existing unrelated Settings task to the front instead of this page.
+        val intent = Intent(
+            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+            Uri.parse("package:$packageName"),
+        )
+        return try {
+            startActivity(intent)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun launchPackageInstaller(apkFile: File): Boolean {
+        val uri = Uri.Builder()
+            .scheme(ContentResolver.SCHEME_CONTENT)
+            .authority("$packageName.apkprovider")
+            .appendPath(UpdateApkVerifier.UPDATES_DIR_NAME)
+            .appendPath(apkFile.name)
+            .build()
+        // Launch in the current Activity task without FLAG_ACTIVITY_NEW_TASK so Android
+        // starts a fresh install confirmation instead of resuming a stale InstallSuccess task.
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        startActivity(intent)
+        return try {
+            startActivity(intent)
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 }

@@ -769,6 +769,122 @@ void main() {
     );
 
     test(
+      'tailors unsyncedChangesBeforeSwitch guidance for blocked public HTTP and unconfirmed LAN HTTP',
+      () async {
+        final photo = createTempImage('switch_guard.png');
+        final cases = <(ServerConfig, ServerConfig, List<String>, String)>[
+          (
+            const ServerConfig(
+              baseUrl: 'http://duwu.example.com:8080',
+              apiToken: legacyToken,
+            ),
+            const ServerConfig(
+              baseUrl: 'https://duwu.example.com',
+              apiToken: httpsToken,
+            ),
+            ['原公网 HTTP 已无法连接', '已保留现有记录并停止切换', '单独保存', '不要清空'],
+            '请连回原服务器',
+          ),
+          (
+            const ServerConfig(
+              baseUrl: 'http://duwu.example.com/duwu',
+              apiToken: legacyToken,
+            ),
+            const ServerConfig(
+              baseUrl: 'https://duwu.example.com/duwu',
+              apiToken: httpsToken,
+            ),
+            ['原公网 HTTP 已无法连接', '单独保存', '不要清空'],
+            '请连回原服务器',
+          ),
+          (
+            const ServerConfig(
+              baseUrl: 'http://a.example.com',
+              apiToken: legacyToken,
+            ),
+            const ServerConfig(
+              baseUrl: 'https://b.example.com',
+              apiToken: httpsToken,
+            ),
+            ['原公网 HTTP 已无法连接', '单独保存', '不要清空'],
+            '请连回原服务器',
+          ),
+          (
+            const ServerConfig(
+              baseUrl: 'http://192.168.1.20:8080',
+              apiToken: legacyToken,
+            ),
+            const ServerConfig(
+              baseUrl: 'https://192.168.1.20',
+              apiToken: httpsToken,
+            ),
+            ['原局域网 HTTP 尚未确认', '确认原局域网连接', 'HTTPS'],
+            '请连回原服务器',
+          ),
+          (
+            const ServerConfig(
+              baseUrl: 'https://a.example.com',
+              apiToken: legacyToken,
+            ),
+            const ServerConfig(
+              baseUrl: 'https://b.example.com',
+              apiToken: httpsToken,
+            ),
+            ['请连回原服务器，同步后再切换。'],
+            '原公网 HTTP',
+          ),
+        ];
+
+        for (final (prev, target, expectedParts, forbidden) in cases) {
+          final targetServer = _FakeRemoteServer(validToken: httpsToken);
+          final api = _FakeUpgradeApiClient({
+            canonicalServerKey(target.baseUrl)!: targetServer,
+          });
+          final item = _item('it_1', 'Camera', imageUrl: 'file:${photo.path}');
+          final repo = DuwuRepository(
+            storage: _UpgradeTestStorage(
+              initialConfig: prev,
+              initialSnapshot: DuwuSnapshot(
+                items: [item],
+                wishes: const [],
+                archivedWishes: const [],
+                savedAmount: 0,
+                resistedCount: 0,
+              ),
+              initialPendingOps: [
+                PendingSyncOp(
+                  id: 'op_1',
+                  type: 'upsertItem',
+                  payload: item.toJson(),
+                  createdAtMs: 1,
+                ),
+              ],
+            ),
+            apiClient: api,
+          );
+          await repo.init();
+          var matcher = isA<DuwuSyncException>()
+              .having(
+                (e) => e.code,
+                'code',
+                ServerBindErrorCode.unsyncedChangesBeforeSwitch,
+              )
+              .having((e) => e.userMessage, 'msg', isNot(contains(forbidden)));
+          for (final part in expectedParts) {
+            matcher = matcher.having(
+              (e) => e.userMessage,
+              'msg',
+              contains(part),
+            );
+          }
+          await expectLater(repo.prepareServerBind(target), throwsA(matcher));
+          expect(targetServer.callLog, isEmpty);
+          expect(repo.serverConfig.baseUrl, prev.baseUrl);
+        }
+      },
+    );
+
+    test(
       'rejects upgrade fail-closed with actionable guidance when target HTTPS DB is empty, unrelated, seed-only, or changes before commit',
       () async {
         final localItem = _item('it_hist', 'Historical Camera');

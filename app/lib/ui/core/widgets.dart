@@ -802,7 +802,7 @@ class _ScopedRemoteImageProvider
         throw _RemoteImageException('图片内容为空', origin: origin);
       }
       final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
-      return decode(buffer, getTargetSize: _targetImageSize);
+      return await decode(buffer, getTargetSize: _targetImageSize);
     } catch (e) {
       // Evict only this scoped attempt key so a late failure on an obsolete
       // request can never evict a newer attempt's cached image.

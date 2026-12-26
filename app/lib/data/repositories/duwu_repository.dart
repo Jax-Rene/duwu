@@ -523,6 +523,28 @@ class DuwuRepository {
     return sharedCount;
   }
 
+  String _unsyncedBeforeSwitchMessage(
+    ServerConfig previousConfig,
+    List<String> parts,
+  ) {
+    final summary = parts.join('、');
+    final previousValidation = validateServerUrl(
+      previousConfig.baseUrl,
+      allowInsecureLanHttp: previousConfig.allowInsecureLanHttp,
+    );
+    return switch (previousValidation.status) {
+      ServerUrlStatus.publicHttpRejected =>
+        '还有 $summary。原公网 HTTP 已无法连接，已保留现有记录并停止切换。请先导出本机 JSON 备份并单独保存未上传照片与凭证，在核实迁移方案前不要清空。',
+      ServerUrlStatus.requiresLanHttpConfirmation =>
+        '还有 $summary。原局域网 HTTP 尚未确认，已保留现有记录并停止切换。请先确认原局域网连接同步后再切换，或先导出本机 JSON 备份并单独保存照片后再改用 HTTPS。',
+      ServerUrlStatus.invalidUrl =>
+        '还有 $summary。原服务器地址无效无法连接，已保留现有记录并停止切换。请先导出本机 JSON 备份并单独保存未上传照片与凭证，在核实迁移方案前不要清空。',
+      ServerUrlStatus.validHttps ||
+      ServerUrlStatus.validLoopbackHttp ||
+      ServerUrlStatus.validLanHttp => '还有 $summary。请连回原服务器，同步后再切换。',
+    };
+  }
+
   /// Phase 1 of binding/switching/renewing a server.
   ///
   /// Performs ONLY validation and a read-only `fetchSnapshot`. Never mutates
@@ -565,7 +587,7 @@ class DuwuRepository {
         if (localMediaCount > 0) parts.add('$localMediaCount 张未上传本地图片/凭证');
         throw DuwuSyncException(
           ServerBindErrorCode.unsyncedChangesBeforeSwitch,
-          '还有 ${parts.join('、')}。请连回原服务器，同步后再切换。',
+          _unsyncedBeforeSwitchMessage(previousConfig, parts),
         );
       }
     }

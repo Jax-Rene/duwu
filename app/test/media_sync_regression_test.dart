@@ -1233,4 +1233,79 @@ void main() {
       }
     },
   );
+
+  testWidgets(
+    'Corrupt image decode failure evicts cache key, sanitizes error, and recovers on refresh',
+    (tester) async {
+      const url =
+          'https://public.example.com/private/corrupt_secret.png?token=decode-secret-123';
+      var returnCorrupt = true;
+      final client = _FakeHttpClient(
+        (uri, headers) async => _FakeHttpClientResponse(
+          200,
+          returnCorrupt ? 'not-an-image'.codeUnits : _kTransparentPng,
+        ),
+      );
+
+      final previous = debugNetworkImageHttpClientProvider;
+      debugNetworkImageHttpClientProvider = () => client;
+      try {
+        await tester.pumpWidget(
+          _wrapApp(
+            const SizedBox(
+              width: 40,
+              height: 40,
+              child: ProductPhotoStage(imageUrl: url, category: '摄影'),
+            ),
+          ),
+        );
+        await _settleImages(tester);
+
+        expect(tester.takeException(), isNull);
+        expect(find.byType(RawImage), findsNothing);
+        final provider = tester.widget<Image>(find.byType(Image)).image;
+        expect(
+          PaintingBinding.instance.imageCache.statusForKey(provider).untracked,
+          isTrue,
+        );
+
+        final capturedErrors = <String>[];
+        final stream = provider.resolve(ImageConfiguration.empty);
+        late final ImageStreamListener errListener;
+        errListener = ImageStreamListener(
+          (ImageInfo info, _) {
+            info.dispose();
+            stream.removeListener(errListener);
+          },
+          onError: (Object error, _) {
+            capturedErrors.add(error.toString());
+            stream.removeListener(errListener);
+          },
+        );
+        stream.addListener(errListener);
+        await _settleImages(tester);
+
+        expect(capturedErrors, hasLength(1));
+        expect(
+          capturedErrors.single,
+          contains('RemoteImageException(https://public.example.com)'),
+        );
+        expect(capturedErrors.single, isNot(contains('corrupt_secret')));
+        expect(capturedErrors.single, isNot(contains('decode-secret-123')));
+
+        returnCorrupt = false;
+        ProductPhotoStage.setActiveServerConfig(
+          const ServerConfig(),
+          forceRefresh: true,
+        );
+        await _settleImages(tester);
+
+        expect(tester.takeException(), isNull);
+        expect(find.byType(RawImage), findsOneWidget);
+        expect(client.requests, hasLength(3));
+      } finally {
+        debugNetworkImageHttpClientProvider = previous;
+      }
+    },
+  );
 }

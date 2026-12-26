@@ -2768,4 +2768,110 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets(
+    'SettingsPage clear local data guards sync-disabled HTTP configs and keeps cache-only clear for valid HTTPS',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      const sampleItem = AssetItem(
+        id: 'it_local',
+        name: '咖啡磨豆机',
+        brand: 'Comandante',
+        category: '生活',
+        price: 1800,
+        purchaseDate: '2026-01-10',
+        status: ItemStatus.active,
+        room: '厨房',
+        container: '吧台',
+      );
+      final cases = <(String, ServerConfig, bool, String)>[
+        (
+          'clear_public_http',
+          const ServerConfig(
+            baseUrl: 'http://duwu.example.com:8080',
+            apiToken: 'tok',
+          ),
+          false,
+          '当前公网 HTTP 已暂停同步，清空后无法下拉刷新恢复',
+        ),
+        (
+          'clear_unconfirmed_lan',
+          const ServerConfig(
+            baseUrl: 'http://192.168.1.20:8080',
+            apiToken: 'tok',
+          ),
+          false,
+          '局域网明文 HTTP 尚未确认，当前已暂停同步，清空后无法直接下拉刷新恢复',
+        ),
+        (
+          'clear_valid_https',
+          const ServerConfig(
+            baseUrl: 'https://duwu.example.com',
+            apiToken: 'tok',
+          ),
+          true,
+          '清空后可下拉刷新，重新获取服务器数据',
+        ),
+      ];
+      for (final (key, cfg, isCacheOnly, expectedHint) in cases) {
+        final vm = _FakeAppViewModel(
+          initialItems: const [sampleItem],
+          serverConfig: cfg,
+        );
+        await tester.pumpWidget(
+          _wrapLocalizedApp(SettingsPage(key: ValueKey(key), vm: vm)),
+        );
+        await tester.pumpAndSettle();
+        final rowLabel = isCacheOnly ? '清空本地缓存' : '清空本地数据';
+        await tester.scrollUntilVisible(
+          find.text(rowLabel),
+          300,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(rowLabel));
+        await tester.pumpAndSettle();
+        final dialog = find.byType(AlertDialog);
+        expect(
+          find.descendant(
+            of: dialog,
+            matching: find.text(isCacheOnly ? '清空本地缓存？' : '永久清空本机记录？'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: dialog,
+            matching: find.textContaining(expectedHint),
+          ),
+          findsOneWidget,
+        );
+        if (!isCacheOnly) {
+          expect(
+            find.descendant(
+              of: dialog,
+              matching: find.textContaining('清空后可下拉刷新'),
+            ),
+            findsNothing,
+          );
+        }
+        final confirmBtn = find.widgetWithText(
+          TextButton,
+          isCacheOnly ? '确认清空' : '永久清空',
+        );
+        expect(
+          tester.widget<TextButton>(confirmBtn).onPressed,
+          isCacheOnly ? isNotNull : isNull,
+        );
+        await tester.tap(
+          find.descendant(of: dialog, matching: find.text('取消')),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+      }
+    },
+  );
 }
