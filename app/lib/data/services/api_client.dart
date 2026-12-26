@@ -210,6 +210,8 @@ class ParsedLinkItem {
     this.container = '',
     this.imageUrl = '',
     this.stickerUrl = '',
+    this.contentFetched = false,
+    this.imageFetched = false,
     this.warning = '',
   });
 
@@ -224,6 +226,8 @@ class ParsedLinkItem {
   final String container;
   final String imageUrl;
   final String stickerUrl;
+  final bool contentFetched;
+  final bool imageFetched;
   final String warning;
 
   factory ParsedLinkItem.fromJson(Map<String, dynamic> json) {
@@ -240,6 +244,8 @@ class ParsedLinkItem {
       container: json['container'] as String? ?? '',
       imageUrl: json['imageUrl'] as String? ?? '',
       stickerUrl: json['stickerUrl'] as String? ?? '',
+      contentFetched: json['contentFetched'] as bool? ?? false,
+      imageFetched: json['imageFetched'] as bool? ?? false,
       warning: json['warning'] as String? ?? '',
     );
   }
@@ -601,6 +607,7 @@ class ApiClient {
     ServerConfig cfg,
     String text, {
     bool generateSticker = true,
+    Map<String, dynamic>? pageContext,
   }) async {
     final res = await _client
         .post(
@@ -609,9 +616,11 @@ class ApiClient {
           body: jsonEncode({
             'text': text,
             'generateSticker': generateSticker,
+            if (pageContext != null && pageContext.isNotEmpty)
+              'pageContext': pageContext,
           }),
         )
-        .timeout(const Duration(seconds: 75));
+        .timeout(const Duration(seconds: 85));
     _ensureOk(res);
     return ParsedLinkItem.fromJson(
       jsonDecode(res.body) as Map<String, dynamic>,

@@ -293,16 +293,18 @@ class SheetHandle extends StatelessWidget {
   }
 }
 
-/// Translucent Liquid Glass container with real backdrop blur, subtle directional
-/// sheen, specular top-edge refraction rim, and feathered dual-layer shadow.
+/// Translucent Liquid Glass container with saturation-boosted backdrop blur,
+/// crystal-clear meniscus fill, curved upper specular glare, lower caustic
+/// bounce, and crisp double-rim edge refraction.
 class LiquidGlassSurface extends StatelessWidget {
   const LiquidGlassSurface({
     super.key,
     required this.child,
     this.borderRadius = 29,
     this.padding,
-    this.blurSigma = 22,
+    this.blurSigma = 16,
     this.isCircle = false,
+    this.prominent = false,
   });
 
   final Widget child;
@@ -310,6 +312,18 @@ class LiquidGlassSurface extends StatelessWidget {
   final EdgeInsetsGeometry? padding;
   final double blurSigma;
   final bool isCircle;
+
+  /// Slightly stronger frosted backing for high-legibility floating menu pills.
+  final bool prominent;
+
+  // ~1.35x saturation boost so colors refracting behind the glass stay vivid
+  // rather than turning muddy gray.
+  static const List<double> _saturationMatrix = <double>[
+    1.275, -0.250, -0.025, 0, 0,
+    -0.075, 1.100, -0.025, 0, 0,
+    -0.075, -0.250, 1.325, 0, 0,
+    0, 0, 0, 1, 0,
+  ];
 
   @override
   Widget build(BuildContext context) {
@@ -319,54 +333,48 @@ class LiquidGlassSurface extends StatelessWidget {
         ? BorderRadius.circular(999)
         : BorderRadius.circular(borderRadius);
 
-    return Container(
-      decoration: BoxDecoration(
-        borderRadius: br,
-        boxShadow: dark
-            ? const [
-                BoxShadow(
-                  color: Color(0x88000000),
-                  blurRadius: 28,
-                  offset: Offset(0, 12),
-                ),
-                BoxShadow(
-                  color: Color(0x4D000000),
-                  blurRadius: 8,
-                  offset: Offset(0, 2),
-                ),
-              ]
-            : const [
-                BoxShadow(
-                  color: Color(0x1C171715),
-                  blurRadius: 24,
-                  offset: Offset(0, 10),
-                ),
-                BoxShadow(
-                  color: Color(0x0D171715),
-                  blurRadius: 6,
-                  offset: Offset(0, 2),
-                ),
-              ],
+    final List<Color> bodyColors;
+    if (prominent) {
+      bodyColors = dark
+          ? const [Color(0x942A2C34), Color(0x801B1D24), Color(0x8C24262E)]
+          : const [Color(0xB4FFFFFF), Color(0x86FAFBF8), Color(0xA0FFFFFF)];
+    } else {
+      bodyColors = dark
+          ? const [Color(0x2EFFFFFF), Color(0x3014161C), Color(0x22FFFFFF)]
+          : const [Color(0x66FFFFFF), Color(0x28FFFFFF), Color(0x44FFFFFF)];
+    }
+
+    return CustomPaint(
+      painter: _LiquidGlassOuterShadowPainter(
+        radius: isCircle ? -1 : borderRadius,
+        dark: dark,
       ),
       child: ClipRRect(
         borderRadius: br,
         child: BackdropFilter(
-          filter: ui.ImageFilter.blur(sigmaX: blurSigma, sigmaY: blurSigma),
+          filter: ui.ImageFilter.compose(
+            outer: ui.ImageFilter.blur(sigmaX: blurSigma, sigmaY: blurSigma),
+            inner: const ColorFilter.matrix(_saturationMatrix),
+          ),
           child: CustomPaint(
+            painter: _LiquidGlassUnderGlowPainter(
+              radius: isCircle ? -1 : borderRadius,
+              dark: dark,
+            ),
             foregroundPainter: _LiquidGlassRimPainter(
               radius: isCircle ? -1 : borderRadius,
               dark: dark,
+              isCircle: isCircle,
             ),
             child: Container(
               padding: padding,
               decoration: BoxDecoration(
                 borderRadius: br,
                 gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: dark
-                      ? const [Color(0xC8242429), Color(0xBE17171B)]
-                      : const [Color(0xCCFFFFFF), Color(0xB8F7F7F4)],
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: bodyColors,
+                  stops: const [0.0, 0.50, 1.0],
                 ),
               ),
               child: child,
@@ -378,8 +386,13 @@ class LiquidGlassSurface extends StatelessWidget {
   }
 }
 
-class _LiquidGlassRimPainter extends CustomPainter {
-  const _LiquidGlassRimPainter({required this.radius, required this.dark});
+/// Paints soft ambient & contact shadows strictly OUTSIDE the glass silhouette
+/// so [BackdropFilter] never blurs a dark self-shadow through the crystal body.
+class _LiquidGlassOuterShadowPainter extends CustomPainter {
+  const _LiquidGlassOuterShadowPainter({
+    required this.radius,
+    required this.dark,
+  });
 
   final double radius;
   final bool dark;
@@ -388,47 +401,191 @@ class _LiquidGlassRimPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final rect = Offset.zero & size;
     final r = radius < 0 ? math.min(size.width, size.height) / 2 : radius;
-    final rrect = RRect.fromRectAndRadius(rect.deflate(0.5), Radius.circular(r));
+    final shape = Path()
+      ..addRRect(RRect.fromRectAndRadius(rect, Radius.circular(r)));
 
-    // Outer subtle defining hairline
-    canvas.drawRRect(
-      rrect,
+    canvas.save();
+    // Clip out the interior of the glass so shadows fall ONLY outside the rim
+    final outerBounds = Path()..addRect(rect.inflate(48));
+    final outsideOnly =
+        Path.combine(PathOperation.difference, outerBounds, shape);
+    canvas.clipPath(outsideOnly);
+
+    canvas.drawPath(
+      shape.shift(const Offset(0, 7)),
       Paint()
-        ..color = dark
-            ? Colors.white.withValues(alpha: 0.11)
-            : const Color(0x14171715)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 0.9,
+        ..color = (dark ? Colors.black : const Color(0xFF141B19))
+            .withValues(alpha: dark ? 0.52 : 0.13)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 14),
+    );
+    canvas.drawPath(
+      shape.shift(const Offset(0, 2)),
+      Paint()
+        ..color = (dark ? Colors.black : const Color(0xFF141B19))
+            .withValues(alpha: dark ? 0.28 : 0.07)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3.5),
+    );
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant _LiquidGlassOuterShadowPainter old) =>
+      old.radius != radius || old.dark != dark;
+}
+
+/// Paints soft internal optical depth & prismatic glass whisper behind content.
+class _LiquidGlassUnderGlowPainter extends CustomPainter {
+  const _LiquidGlassUnderGlowPainter({
+    required this.radius,
+    required this.dark,
+  });
+
+  final double radius;
+  final bool dark;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Offset.zero & size;
+    // Subtle chromatic dispersion whisper along diagonal (real optical glass tint)
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            (dark ? const Color(0x16DCEBFF) : const Color(0x1ADDF0EC)),
+            Colors.transparent,
+            (dark ? const Color(0x12C6DCF4) : const Color(0x16D8E6F8)),
+          ],
+        ).createShader(rect),
+    );
+    // Gentle contour-hugging lower rim bounce (smooth bevel, no spotlight dot)
+    final bottomGlow = Rect.fromLTWH(0, size.height * 0.72, size.width, size.height * 0.28);
+    canvas.drawRect(
+      bottomGlow,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            Colors.white.withValues(alpha: 0.0),
+            Colors.white.withValues(alpha: dark ? 0.10 : 0.34),
+          ],
+        ).createShader(bottomGlow),
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _LiquidGlassUnderGlowPainter old) =>
+      old.radius != radius || old.dark != dark;
+}
+
+/// Paints seamless upper curved-lens sheen + inner refraction bevel + crisp edge.
+class _LiquidGlassRimPainter extends CustomPainter {
+  const _LiquidGlassRimPainter({
+    required this.radius,
+    required this.dark,
+    required this.isCircle,
+  });
+
+  final double radius;
+  final bool dark;
+  final bool isCircle;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Offset.zero & size;
+    final r = radius < 0 ? math.min(size.width, size.height) / 2 : radius;
+
+    // 1. Soft upper meniscus gloss hugging the top curvature
+    final topSheenRect = Rect.fromLTWH(0, 0, size.width, size.height * 0.42);
+    canvas.drawRect(
+      topSheenRect,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            Colors.white.withValues(alpha: dark ? 0.16 : 0.48),
+            Colors.white.withValues(alpha: dark ? 0.04 : 0.10),
+            Colors.white.withValues(alpha: 0.0),
+          ],
+          stops: const [0.0, 0.50, 1.0],
+        ).createShader(topSheenRect),
     );
 
-    // Top-left to bottom-right specular refraction sheen
+    // 2. Soft interior refractive thickness halo (inner bevel ring)
     canvas.drawRRect(
-      RRect.fromRectAndRadius(rect.deflate(1.0), Radius.circular(math.max(0, r - 0.5))),
+      RRect.fromRectAndRadius(
+        rect.deflate(2.2),
+        Radius.circular(math.max(0, r - 2.0)),
+      ),
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: dark
+              ? [
+                  Colors.white.withValues(alpha: 0.22),
+                  Colors.white.withValues(alpha: 0.03),
+                  Colors.white.withValues(alpha: 0.14),
+                ]
+              : [
+                  Colors.white.withValues(alpha: 0.78),
+                  Colors.white.withValues(alpha: 0.10),
+                  Colors.white.withValues(alpha: 0.56),
+                ],
+        ).createShader(rect)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.0
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 1.4),
+    );
+
+    // 3. Sharp directional specular rim (top-left & bottom-right chamfered edge light)
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        rect.deflate(0.95),
+        Radius.circular(math.max(0, r - 0.6)),
+      ),
       Paint()
         ..shader = LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
           colors: dark
               ? [
-                  Colors.white.withValues(alpha: 0.24),
-                  Colors.white.withValues(alpha: 0.04),
-                  Colors.white.withValues(alpha: 0.10),
+                  Colors.white.withValues(alpha: 0.62),
+                  Colors.white.withValues(alpha: 0.14),
+                  Colors.white.withValues(alpha: 0.12),
+                  Colors.white.withValues(alpha: 0.42),
                 ]
               : [
-                  Colors.white.withValues(alpha: 0.96),
-                  Colors.white.withValues(alpha: 0.22),
-                  Colors.white.withValues(alpha: 0.55),
+                  Colors.white.withValues(alpha: 0.98),
+                  Colors.white.withValues(alpha: 0.34),
+                  Colors.white.withValues(alpha: 0.28),
+                  Colors.white.withValues(alpha: 0.88),
                 ],
-          stops: const [0.0, 0.52, 1.0],
+          stops: const [0.0, 0.36, 0.66, 1.0],
         ).createShader(rect)
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.0,
+        ..strokeWidth = 1.35,
+    );
+
+    // 4. Razor-crisp outer defining hairline so glass contour stays crisp on any background
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(rect.deflate(0.35), Radius.circular(r)),
+      Paint()
+        ..color = dark
+            ? Colors.white.withValues(alpha: 0.18)
+            : const Color(0x22171A19)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.75,
     );
   }
 
   @override
   bool shouldRepaint(covariant _LiquidGlassRimPainter old) =>
-      old.radius != radius || old.dark != dark;
+      old.radius != radius || old.dark != dark || old.isCircle != isCircle;
 }
 
 /// Action entry displayed inside [LiquidGlassSpeedDialOverlay].
@@ -703,7 +860,8 @@ class _LiquidGlassActionPillState extends State<_LiquidGlassActionPill> {
         curve: Curves.easeOutCubic,
         child: LiquidGlassSurface(
           borderRadius: 18,
-          blurSigma: 20,
+          blurSigma: 18,
+          prominent: true,
           padding: const EdgeInsets.fromLTRB(12, 10, 16, 10),
           child: Row(
             mainAxisSize: MainAxisSize.min,

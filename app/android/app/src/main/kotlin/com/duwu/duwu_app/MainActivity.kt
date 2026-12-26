@@ -174,6 +174,17 @@ class MainActivity : FlutterActivity() {
                         DuwuWidgetStore.refreshAllWidgets(this)
                         result.success(true)
                     }
+                    "fetchWebPageSnapshot" -> {
+                        val url = call.argument<String>("url")?.trim() ?: ""
+                        val timeoutMs = call.argument<Number>("timeoutMs")?.toLong() ?: 8500L
+                        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+                            result.success(null)
+                            return@setMethodCallHandler
+                        }
+                        WebPageSnapshotFetcher.fetch(this, url, timeoutMs) { snapshot ->
+                            result.success(snapshot)
+                        }
+                    }
                     "saveFileToDownloads" -> {
                         val bytes = call.argument<ByteArray>("bytes")
                         val fileName = call.argument<String>("fileName")

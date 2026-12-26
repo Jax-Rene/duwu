@@ -548,7 +548,11 @@ class _AddWishSheetBodyState extends State<_AddWishSheetBody> {
         if (kItemCategories.contains(res.category)) _category = res.category;
         _platform = res.platform;
         _sourceUrl = res.sourceUrl;
-        if (res.stickerUrl.isNotEmpty) _imageUrl = res.stickerUrl;
+        if (res.stickerUrl.isNotEmpty) {
+          _imageUrl = res.stickerUrl;
+        } else if (res.imageUrl.isNotEmpty) {
+          _imageUrl = res.imageUrl;
+        }
 
         final reasonParts = <String>[];
         if (res.platform.isNotEmpty && res.platform != '其他') {
@@ -560,7 +564,9 @@ class _AddWishSheetBodyState extends State<_AddWishSheetBody> {
         _reasonCtrl.text = reasonParts.join();
         _notice = res.warning.isNotEmpty
             ? res.warning
-            : '已从${res.platform}链接自动填好信息并绘制手绘贴纸';
+            : (res.contentFetched && res.imageFetched
+                ? '已抓取${res.platform}商品页图文与实拍图，并生成同款手绘贴纸'
+                : '已从${res.platform}链接自动填好信息并绘制手绘贴纸');
       });
     } catch (e) {
       if (!mounted) return;

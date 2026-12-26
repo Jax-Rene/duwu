@@ -3,7 +3,6 @@ import 'dart:io';
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 
@@ -33,7 +32,6 @@ class HomeShell extends StatefulWidget {
 class _HomeShellState extends State<HomeShell> {
   int _index = 0;
   bool _dialOpen = false;
-  bool _dockHidden = false;
   final _updateService = UpdateService();
   final _searchTrigger = ValueNotifier<int>(0);
   StreamSubscription<IncomingSharePayload>? _shareSub;
@@ -74,7 +72,6 @@ class _HomeShellState extends State<HomeShell> {
       setState(() {
         _index = 0;
         _dialOpen = false;
-        _dockHidden = false;
       });
       showAddItemSheet(context, widget.vm);
       return;
@@ -220,7 +217,6 @@ class _HomeShellState extends State<HomeShell> {
   void _toggleDial() {
     setState(() {
       _dialOpen = !_dialOpen;
-      if (_dialOpen) _dockHidden = false;
     });
   }
 
@@ -252,25 +248,6 @@ class _HomeShellState extends State<HomeShell> {
       widget.vm,
       initialLinkText: raw,
     );
-  }
-
-  bool _handleScrollNotification(ScrollNotification notification) {
-    if (notification.metrics.axis != Axis.vertical || _dialOpen) {
-      return false;
-    }
-    if (notification is UserScrollNotification) {
-      if (notification.direction == ScrollDirection.reverse &&
-          notification.metrics.pixels > 48) {
-        if (!_dockHidden) setState(() => _dockHidden = true);
-      } else if (notification.direction == ScrollDirection.forward) {
-        if (_dockHidden) setState(() => _dockHidden = false);
-      }
-    } else if (notification is ScrollUpdateNotification &&
-        notification.metrics.pixels <= 16 &&
-        _dockHidden) {
-      setState(() => _dockHidden = false);
-    }
-    return false;
   }
 
   List<LiquidGlassActionItem> _buildDialActions() {
@@ -345,38 +322,8 @@ class _HomeShellState extends State<HomeShell> {
         backgroundColor: c.canvas,
         body: Stack(
           children: [
-            // Full-bleed scrollable pages flowing cleanly behind Liquid Glass dock
-            NotificationListener<ScrollNotification>(
-              onNotification: _handleScrollNotification,
-              child: IndexedStack(index: _index, children: pages),
-            ),
-
-            // Soft edge fade so floating Liquid Glass dock reads effortlessly
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              height: dockBottom + 78,
-              child: IgnorePointer(
-                child: AnimatedOpacity(
-                  opacity: _dockHidden ? 0.0 : 1.0,
-                  duration: const Duration(milliseconds: 240),
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [
-                          c.canvas.withValues(alpha: 0.0),
-                          c.canvas.withValues(alpha: 0.88),
-                        ],
-                        stops: const [0.0, 0.82],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
+            // Full-bleed scrollable pages flowing directly behind translucent Liquid Glass dock
+            IndexedStack(index: _index, children: pages),
 
             // Frosted scrim + staggered spring Speed Dial pills
             Positioned.fill(
@@ -394,65 +341,52 @@ class _HomeShellState extends State<HomeShell> {
               left: 16,
               right: 16,
               bottom: dockBottom,
-              child: AnimatedSlide(
-                offset: _dockHidden ? const Offset(0, 1.45) : Offset.zero,
-                duration: const Duration(milliseconds: 300),
-                curve: Curves.easeOutCubic,
-                child: AnimatedOpacity(
-                  opacity: _dockHidden ? 0.0 : 1.0,
-                  duration: const Duration(milliseconds: 220),
-                  child: IgnorePointer(
-                    ignoring: _dockHidden,
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: SizedBox(
-                            height: 58,
-                            child: LiquidGlassSurface(
-                              borderRadius: 29,
-                              padding:
-                                  const EdgeInsets.symmetric(horizontal: 6),
-                              child: Row(
-                                children: [
-                                  _navItem(
-                                    0,
-                                    Icons.grid_view_outlined,
-                                    Icons.grid_view_rounded,
-                                    '物品',
-                                  ),
-                                  _navItem(
-                                    1,
-                                    Icons.home_outlined,
-                                    Icons.home_rounded,
-                                    '空间',
-                                  ),
-                                  _navItem(
-                                    2,
-                                    Icons.bar_chart_outlined,
-                                    Icons.bar_chart_rounded,
-                                    '统计',
-                                  ),
-                                  _navItem(
-                                    3,
-                                    Icons.favorite_border_rounded,
-                                    Icons.favorite_rounded,
-                                    '心愿',
-                                  ),
-                                ],
-                              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: SizedBox(
+                      height: 58,
+                      child: LiquidGlassSurface(
+                        borderRadius: 29,
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        child: Row(
+                          children: [
+                            _navItem(
+                              0,
+                              Icons.grid_view_outlined,
+                              Icons.grid_view_rounded,
+                              '物品',
                             ),
-                          ),
+                            _navItem(
+                              1,
+                              Icons.home_outlined,
+                              Icons.home_rounded,
+                              '空间',
+                            ),
+                            _navItem(
+                              2,
+                              Icons.bar_chart_outlined,
+                              Icons.bar_chart_rounded,
+                              '统计',
+                            ),
+                            _navItem(
+                              3,
+                              Icons.favorite_border_rounded,
+                              Icons.favorite_rounded,
+                              '心愿',
+                            ),
+                          ],
                         ),
-                        const SizedBox(width: 10),
-                        LiquidGlassAddButton(
-                          isOpen: _dialOpen,
-                          tooltip: _index == 3 ? '添加心愿' : '添加物品',
-                          onPressed: _toggleDial,
-                        ),
-                      ],
+                      ),
                     ),
                   ),
-                ),
+                  const SizedBox(width: 10),
+                  LiquidGlassAddButton(
+                    isOpen: _dialOpen,
+                    tooltip: _index == 3 ? '添加心愿' : '添加物品',
+                    onPressed: _toggleDial,
+                  ),
+                ],
               ),
             ),
           ],
@@ -473,22 +407,48 @@ class _HomeShellState extends State<HomeShell> {
             setState(() {
               _index = idx;
               _dialOpen = false;
-              _dockHidden = false;
             });
           }
         },
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 200),
+          duration: const Duration(milliseconds: 220),
           curve: Curves.easeOutCubic,
           height: 46,
-          decoration: BoxDecoration(
-            color: selected
-                ? (c.isDark
-                    ? Colors.white.withValues(alpha: 0.11)
-                    : c.ink.withValues(alpha: 0.065))
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(23),
-          ),
+          decoration: selected
+              ? BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: c.isDark
+                        ? [
+                            Colors.white.withValues(alpha: 0.20),
+                            Colors.white.withValues(alpha: 0.08),
+                          ]
+                        : [
+                            Colors.white.withValues(alpha: 0.78),
+                            Colors.white.withValues(alpha: 0.42),
+                          ],
+                  ),
+                  borderRadius: BorderRadius.circular(23),
+                  border: Border.all(
+                    color: c.isDark
+                        ? Colors.white.withValues(alpha: 0.22)
+                        : Colors.white.withValues(alpha: 0.92),
+                    width: 0.85,
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black
+                          .withValues(alpha: c.isDark ? 0.26 : 0.06),
+                      blurRadius: 8,
+                      offset: const Offset(0, 2),
+                    ),
+                  ],
+                )
+              : BoxDecoration(
+                  color: Colors.transparent,
+                  borderRadius: BorderRadius.circular(23),
+                ),
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [

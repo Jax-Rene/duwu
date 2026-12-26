@@ -1,6 +1,7 @@
 import 'package:duwu_app/data/repositories/duwu_repository.dart';
 import 'package:duwu_app/data/services/api_client.dart';
 import 'package:duwu_app/data/services/local_storage.dart';
+import 'package:duwu_app/data/services/native_bridge.dart';
 import 'package:duwu_app/domain/models/wish.dart';
 import 'package:duwu_app/ui/core/theme.dart';
 import 'package:duwu_app/ui/core/widgets.dart';
@@ -117,6 +118,48 @@ void main() {
       expect(find.byTooltip('长图分享'), findsOneWidget);
       expect(find.byTooltip('切换视图'), findsOneWidget);
       expect(find.byTooltip('排序与设置'), findsOneWidget);
+    });
+  });
+
+  group('Link parsing snapshot & multimodal metadata', () {
+    test('WebPageSnapshot parses native map and serializes to API context', () {
+      final snap = WebPageSnapshot.fromMap({
+        'finalUrl': 'https://www.xiaohongshu.com/goods-detail/abc123',
+        'title': 'MVT运动速干长袖',
+        'pageText': 'Lululemon Metal Vent Tech 长袖运动T恤 ¥680',
+        'imageUrls': [
+          'https://sns-webpic-qc.xhscdn.com/photo1.jpg',
+          '  ',
+          'https://sns-webpic-qc.xhscdn.com/photo2.jpg',
+        ],
+        'blocked': false,
+      });
+
+      expect(snap.hasAnySignal, isTrue);
+      expect(snap.imageUrls.length, 2);
+      final json = snap.toJson();
+      expect(json['finalUrl'], 'https://www.xiaohongshu.com/goods-detail/abc123');
+      expect(json.containsKey('blocked'), isFalse);
+      expect((json['imageUrls'] as List).first,
+          'https://sns-webpic-qc.xhscdn.com/photo1.jpg');
+    });
+
+    test('ParsedLinkItem reads contentFetched and imageFetched flags', () {
+      final item = ParsedLinkItem.fromJson({
+        'name': 'Lululemon MVT 速干长袖',
+        'brand': 'Lululemon',
+        'price': 680,
+        'platform': '小红书',
+        'imageUrl': '/uploads/link_prod.jpg',
+        'stickerUrl': '/uploads/sticker.png',
+        'contentFetched': true,
+        'imageFetched': true,
+      });
+
+      expect(item.contentFetched, isTrue);
+      expect(item.imageFetched, isTrue);
+      expect(item.brand, 'Lululemon');
+      expect(item.price, 680);
     });
   });
 }

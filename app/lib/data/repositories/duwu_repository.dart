@@ -8,6 +8,7 @@ import '../../domain/models/item.dart';
 import '../../domain/models/wish.dart';
 import '../services/api_client.dart';
 import '../services/local_storage.dart';
+import '../services/native_bridge.dart';
 
 /// Offline-first Single Source of Truth repository with persistent mutation queue
 /// and automatic local-photo upload backfill on reconnect.
@@ -383,17 +384,34 @@ class DuwuRepository {
     return apiClient.parseOrderScreenshot(_serverConfig, file);
   }
 
+  static final _reFirstHttpUrl =
+      RegExp(r'https?://[^\s\u4e00-\u9fff「」【】<>"]+');
+
   Future<ParsedLinkItem> parseEcommerceLink(
     String text, {
     bool generateSticker = true,
-  }) {
+  }) async {
     if (!_serverConfig.isConfigured) {
       throw const HttpException('请先绑定个人服务器以解析商品链接');
+    }
+    Map<String, dynamic>? pageContext;
+    final match = _reFirstHttpUrl.firstMatch(text);
+    if (match != null) {
+      final rawUrl =
+          match.group(0)?.replaceAll(RegExp(r'[.,;!?)\]}]+$'), '') ?? '';
+      if (rawUrl.isNotEmpty) {
+        final snap =
+            await NativeBridgeService.instance.fetchWebPageSnapshot(rawUrl);
+        if (snap != null && snap.hasAnySignal) {
+          pageContext = snap.toJson();
+        }
+      }
     }
     return apiClient.parseEcommerceLink(
       _serverConfig,
       text,
       generateSticker: generateSticker,
+      pageContext: pageContext,
     );
   }
 

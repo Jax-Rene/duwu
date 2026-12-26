@@ -2,6 +2,7 @@ package ai
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,11 +10,23 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 )
+
+// LinkPageContext carries public rendered content & product images extracted
+// from the client's in-app WebView (for CSR e-commerce pages such as Xiaohongshu
+// goods-detail where raw HTTP GET only receives an empty JS shell).
+type LinkPageContext struct {
+	FinalURL  string   `json:"finalUrl,omitempty"`
+	Title     string   `json:"title,omitempty"`
+	PageText  string   `json:"pageText,omitempty"`
+	ImageURLs []string `json:"imageUrls,omitempty"`
+	Blocked   bool     `json:"blocked,omitempty"`
+}
 
 type ParsedLinkResult struct {
 	Name           string  `json:"name"`
@@ -27,6 +40,8 @@ type ParsedLinkResult struct {
 	SourceURL      string  `json:"sourceUrl"`
 	ImageURL       string  `json:"imageUrl,omitempty"`
 	StickerURL     string  `json:"stickerUrl,omitempty"`
+	ContentFetched bool    `json:"contentFetched"`
+	ImageFetched   bool    `json:"imageFetched"`
 	VisionModel    string  `json:"visionModel,omitempty"`
 	ImageModelUsed string  `json:"imageModelUsed,omitempty"`
 	Warning        string  `json:"warning,omitempty"`
@@ -36,9 +51,18 @@ type pageMeta struct {
 	FinalURL    string
 	Title       string
 	Description string
+	BodyText    string
 	ImageURL    string
+	ImageURLs   []string
 	Brand       string
 	Price       float64
+	Blocked     bool
+}
+
+type downloadedImage struct {
+	SourceURL string
+	Bytes     []byte
+	MimeType  string
 }
 
 var (
@@ -46,6 +70,8 @@ var (
 	reTitleTag         = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
 	reMetaTag          = regexp.MustCompile(`(?is)<meta\s+[^>]+>`)
 	reJSONLDScript     = regexp.MustCompile(`(?is)<script[^>]+type\s*=\s*["']application/ld\+json["'][^>]*>(.*?)</script>`)
+	reInitialState     = regexp.MustCompile(`(?is)window\.__INITIAL_STATE__\s*=\s*(\{.*?\})\s*(?:;|</script>)`)
+	reNextDataScript   = regexp.MustCompile(`(?is)<script[^>]+id\s*=\s*["']__NEXT_DATA__["'][^>]*>(.*?)</script>`)
 	reAttrProp         = regexp.MustCompile(`(?i)(?:property|name)\s*=\s*["']([^"']+)["']`)
 	reAttrCont         = regexp.MustCompile(`(?i)content\s*=\s*["']([^"']+)["']`)
 	reSpaces           = regexp.MustCompile(`\s+`)
@@ -111,10 +137,22 @@ var (
 	}
 )
 
-// ParseEcommerceLink parses a pasted share copy or URL from Xiaohongshu, Douyin,
-// Xianyu, JD, Taobao, Dewu, Pinduoduo, Zhuanzhuan, etc., into structured Wishlist
-// fields and optionally draws a matching hand-drawn die-cut sticker.
+// ParseEcommerceLink parses a pasted share copy or URL without extra client WebView context.
 func (s *Service) ParseEcommerceLink(ctx context.Context, rawText string, generateSticker bool) (ParsedLinkResult, error) {
+	return s.ParseEcommerceLinkWithContext(ctx, rawText, generateSticker, nil)
+}
+
+// ParseEcommerceLinkWithContext parses a pasted share copy or URL from Xiaohongshu,
+// Douyin, Xianyu, JD, Taobao, Dewu, Pinduoduo, Zhuanzhuan, etc., merging optional
+// client-rendered page context with server-fetched public page metadata, downloading
+// real product images for multimodal Gemini Vision understanding, and drawing a
+// faithful hand-drawn die-cut sticker directly from the product photo when available.
+func (s *Service) ParseEcommerceLinkWithContext(
+	ctx context.Context,
+	rawText string,
+	generateSticker bool,
+	pageCtx *LinkPageContext,
+) (ParsedLinkResult, error) {
 	cfg := s.effectiveConfig()
 	if cfg.APIKey == "" {
 		return ParsedLinkResult{}, ErrNotConfigured
@@ -128,32 +166,64 @@ func (s *Service) ParseEcommerceLink(ctx context.Context, rawText string, genera
 	start := time.Now()
 	sourceURL := extractFirstURL(cleanedInput)
 
-	// Best-effort lightweight public page metadata fetch (never bypasses login/CAPTCHA).
+	// 1. Gather public page metadata: merge client WebView snapshot (if provided)
+	// with lightweight server-side HTTP fetch (never bypassing login/CAPTCHA).
 	var meta pageMeta
-	if sourceURL != "" {
-		meta = s.fetchPublicPageMeta(ctx, sourceURL)
+	clientProvidedUseful := false
+	clientBlocked := false
+	if pageCtx != nil {
+		clientBlocked = pageCtx.Blocked
+		meta = mergeClientPageContext(meta, pageCtx)
+		if meta.Title != "" || len([]rune(meta.BodyText)) >= 30 || len(meta.ImageURLs) > 0 {
+			clientProvidedUseful = true
+		}
 	}
+	if sourceURL != "" && !clientBlocked && (!clientProvidedUseful || len(meta.ImageURLs) == 0 || meta.Price == 0) {
+		serverMeta := s.fetchPublicPageMeta(ctx, sourceURL)
+		meta = mergePageMeta(meta, serverMeta)
+	}
+
+	// 2. Download real product photo(s) from extracted image URLs so Gemini Vision
+	// and Nano Banana sticker generation can inspect the actual item.
+	refererURL := meta.FinalURL
+	if refererURL == "" {
+		refererURL = sourceURL
+	}
+	downloadedImgs := s.downloadProductImages(ctx, meta.ImageURLs, refererURL, 2)
+
+	var savedProductImgURL string
+	if len(downloadedImgs) > 0 {
+		primary := downloadedImgs[0]
+		if saved, err := s.saveUploadBytes(primary.Bytes, extFromMime(primary.MimeType)); err == nil {
+			savedProductImgURL = saved
+		}
+	}
+
+	contentFetched := meta.Title != "" || meta.Description != "" || len([]rune(meta.BodyText)) >= 24 || meta.Price > 0
+	imageFetched := len(downloadedImgs) > 0
 
 	detectedPlatform := detectPlatformFromShareText(cleanedInput, strings.TrimSpace(sourceURL+" "+meta.FinalURL))
 	titleHint := extractShareCopyTitleHint(cleanedInput)
-	hasExplicitPrice := meta.Price > 0 || hasExplicitPriceInText(cleanedInput)
-	useSearch := meta.Title == "" || !hasExplicitPrice
+	hasExplicitPrice := meta.Price > 0 || hasExplicitPriceInText(cleanedInput) || hasExplicitPriceInText(meta.BodyText)
+	// Use Google Search grounding when page content or explicit price could not be read from the page.
+	useSearch := !contentFetched || !hasExplicitPrice
 
-	prompt := fmt.Sprintf(`你是一个极简个人物品管理应用「渡物」的电商商品链接解析助手。
-用户从国内电商/二手平台（京东、淘宝、天猫、小红书、得物、拼多多、抖音商城、闲鱼、转转、亚马逊等）复制了分享口令或商品链接，请提取结构化物品信息，返回严格 JSON：
-- name: 简洁准确的中文商品名（去除【百亿补贴】【7天无理由】【包邮】【现货】【官方正品】等营销词、分享口令乱码、验证码、emoji 与平台引导语，保留品牌+核心型号/规格，不超过 22 字）
+	prompt := fmt.Sprintf(`你是一个极简个人物品管理应用「渡物」的电商商品链接与图文深度解析助手。
+用户从国内电商/内容平台（小红书、京东、淘宝、天猫、得物、拼多多、抖音商城、闲鱼、转转、亚马逊等）分享了一条商品链接或口令。请结合用户原文、抓取到的页面正文详情、以及附带的商品实拍图（如有），深度理解真实商品信息并返回严格 JSON：
+- name: 简洁准确的中文商品名（去除【百亿补贴】【7天无理由】【包邮】【现货】【官方正品】等营销词、分享口令乱码、验证码、emoji 与平台引导语，保留品牌+核心型号/款型/颜色或关键规格，不超过 24 字）
 - brand: 品牌名（不要填平台名如"小红书"/"淘宝"，也不要把系列简称如"MVT"当品牌；不确定或个人闲置无标写 "自选"）
 - category: 必须从 ["数码", "摄影", "家居", "穿戴", "生活", "出行"] 中选最贴切的一个
-- price: 人民币价格纯数字（如果原文或页面信息里有明确价格请严格提取；如果没有明确价格，请按该商品中国大陆官方或常见市场均价给出合理估算数字，不要返回 0 除非完全无法判断物品是什么）
+- price: 人民币价格纯数字（如果页面正文/元信息/原文中有明确标价或券后价请严格提取真实售价；若无明确价格再按同款商品中国大陆常见市场价合理估算）
 - platform: 来源平台（必须从 ["京东", "淘宝", "小红书", "得物", "拼多多", "抖音商城", "闲鱼", "转转", "亚马逊", "其他"] 中选一个，初步识别为 "%s"）
 - room: 推荐存放房间（如 "书房"、"客厅"、"卧室"、"玄关"、"随身"）
 - container: 推荐具体位置（如 "桌面"、"防潮箱"、"衣柜"、"通勤包"、"鞋柜"）
-- reason: 一句简短克制的物品备注（10-24字，如核心卖点/版本规格或成色，无营销腔，无 emoji）
+- reason: 一句精炼克制的物品备注（14-36字，提炼页面正文与图片中的真实材质/配色/尺码规格/核心卖点或成色，无营销腔，无 emoji）
 
 识别准则：
-1. 务必剥离所有口令乱码（如 "38xkyiZe78L"、"CZ3581"）、emoji、平台名和「点击链接打开查看」等文案，不要让它们出现在 name 或 brand 中。
-2. 遇到常见品牌或经典系列简称时请还原真实品牌与品名（例如："MVT运动速干长袖" -> brand 为 "lululemon"，name 为 "lululemon MVT 运动速干长袖"；"XT-6" -> "Salomon"；"GR3x" -> "Ricoh"）。当可用 Google 搜索时，请先核实商品真实品牌、官方名称、品类与中国大陆常见零售参考价（RMB）。
-3. 严格映射品类与收纳位置：服饰、运动服、鞋靴、包袋、手表配饰统一归入 category "穿戴"（推荐 "卧室"/"衣柜" 或 "玄关"/"鞋柜"）；相机镜头归入 "摄影"（"书房"/"防潮箱"）。
+1. 若附带了商品实拍图或页面详细正文，请以图片与页面实际内容为准：仔细观察图片中的真实颜色、版型、材质、配件与品牌标志，并读取页面中的真实标价、规格与卖点，不要凭空臆造。
+2. 务必剥离所有口令乱码（如 "38xkyiZe78L"、"CZ3581"）、emoji、平台名和「点击链接打开查看」等文案，不要让它们出现在 name 或 brand 中。
+3. 遇到常见品牌或经典系列简称时请还原真实品牌与品名（例如："MVT运动速干长袖" -> brand 为 "lululemon"，name 为 "lululemon MVT 运动速干长袖"；"XT-6" -> "Salomon"；"GR3x" -> "Ricoh"）。当可用 Google 搜索且页面缺少明确信息时，请核实真实品牌、官方名称与大陆参考价。
+4. 严格映射品类与收纳位置：服饰、运动服、鞋靴、包袋、手表配饰统一归入 category "穿戴"（推荐 "卧室"/"衣柜" 或 "玄关"/"鞋柜"）；相机镜头归入 "摄影"（"书房"/"防潮箱"）。
 
 用户粘贴的原文：
 %s`, detectedPlatform, cleanedInput)
@@ -162,7 +232,7 @@ func (s *Service) ParseEcommerceLink(ctx context.Context, rawText string, genera
 		prompt += fmt.Sprintf("\n\n提取出的核心商品线索: %s", titleHint)
 	}
 
-	if meta.Title != "" || meta.Description != "" || meta.Brand != "" || meta.Price > 0 {
+	if contentFetched {
 		var metaLines []string
 		if meta.Title != "" {
 			metaLines = append(metaLines, "标题: "+meta.Title)
@@ -176,7 +246,14 @@ func (s *Service) ParseEcommerceLink(ctx context.Context, rawText string, genera
 		if meta.Description != "" {
 			metaLines = append(metaLines, "描述: "+meta.Description)
 		}
-		prompt += "\n\n页面公开元信息（供辅助参考）：\n" + strings.Join(metaLines, "\n")
+		if meta.BodyText != "" {
+			metaLines = append(metaLines, "页面渲染正文与规格详情:\n"+meta.BodyText)
+		}
+		prompt += "\n\n页面抓取到的真实商品信息（请优先以此为准）：\n" + strings.Join(metaLines, "\n")
+	}
+
+	if imageFetched {
+		prompt += fmt.Sprintf("\n\n已一并附上从商品页抓取到的 %d 张真实商品图片，请结合图片中的真实外观、配色、版型、材质与标牌做精准识别。", len(downloadedImgs))
 	}
 
 	schema := map[string]any{
@@ -197,6 +274,20 @@ func (s *Service) ParseEcommerceLink(ctx context.Context, rawText string, genera
 			"required": []string{"name", "brand", "category", "price", "platform", "reason"},
 		},
 	}
+
+	// Build multimodal input: downloaded product images first, followed by detailed prompt text.
+	inputParts := make([]map[string]any, 0, len(downloadedImgs)+1)
+	for _, img := range downloadedImgs {
+		inputParts = append(inputParts, map[string]any{
+			"type":      "image",
+			"mime_type": img.MimeType,
+			"data":      base64.StdEncoding.EncodeToString(img.Bytes),
+		})
+	}
+	inputParts = append(inputParts, map[string]any{
+		"type": "text",
+		"text": prompt,
+	})
 
 	candidates := []string{cfg.VisionModel}
 	for _, fb := range visionFallbacks {
@@ -219,27 +310,22 @@ func (s *Service) ParseEcommerceLink(ctx context.Context, rawText string, genera
 
 		for _, withSearch := range attemptModes {
 			payload := map[string]any{
-				"model": modelName,
-				"store": false,
-				"input": []map[string]any{
-					{
-						"type": "text",
-						"text": prompt,
-					},
-				},
+				"model":           modelName,
+				"store":           false,
+				"input":           inputParts,
 				"response_format": schema,
 			}
-			timeout := 18 * time.Second
+			timeout := 22 * time.Second
 			if withSearch {
 				payload["tools"] = []map[string]any{{"type": "google_search"}}
-				timeout = 25 * time.Second
+				timeout = 28 * time.Second
 			}
 
 			attemptCtx, cancel := context.WithTimeout(ctx, timeout)
 			resp, _, err := s.postInteraction(attemptCtx, cfg, payload)
 			cancel()
 			if err != nil {
-				log.Printf("[ai] parse-link %s search=%v failed: %v", modelName, withSearch, err)
+				log.Printf("[ai] parse-link %s search=%v imgs=%d failed: %v", modelName, withSearch, len(downloadedImgs), err)
 				lastErr = fmt.Errorf("%s: %w", modelName, err)
 				continue
 			}
@@ -271,10 +357,16 @@ func (s *Service) ParseEcommerceLink(ctx context.Context, rawText string, genera
 		return ParsedLinkResult{}, errors.New(friendlyAIError(lastErr))
 	}
 	parsed.VisionModel = modelHit
-	if meta.ImageURL != "" {
+	parsed.ContentFetched = contentFetched
+	parsed.ImageFetched = imageFetched
+	if savedProductImgURL != "" {
+		parsed.ImageURL = savedProductImgURL
+	} else if meta.ImageURL != "" {
 		parsed.ImageURL = meta.ImageURL
 	}
 
+	// 3. Sticker generation: prefer REAL photo-to-sticker when we captured a product photo,
+	// with automatic text-to-sticker rescue if photo-to-sticker fails.
 	var warnings []string
 	if generateSticker && parsed.Name != "" {
 		desc := parsed.Name
@@ -285,7 +377,28 @@ func (s *Service) ParseEcommerceLink(ctx context.Context, rawText string, genera
 		if parsed.Category != "" {
 			desc += " (" + parsed.Category + ")"
 		}
-		imgBytes, imgMime, imgModel, imgErr := s.generateHandDrawnSticker(ctx, cfg, "", "", desc)
+		if parsed.Reason != "" {
+			desc += " - " + parsed.Reason
+		}
+
+		var (
+			imgBytes []byte
+			imgMime  string
+			imgModel string
+			imgErr   error
+		)
+		if len(downloadedImgs) > 0 {
+			primary := downloadedImgs[0]
+			primaryB64 := base64.StdEncoding.EncodeToString(primary.Bytes)
+			imgBytes, imgMime, imgModel, imgErr = s.generateHandDrawnSticker(ctx, cfg, primaryB64, primary.MimeType, "")
+			if imgErr != nil && !isFreeTierZeroError(imgErr) {
+				log.Printf("[ai] parse-link photo-to-sticker failed (%v), falling back to text-to-sticker for %q", imgErr, parsed.Name)
+				imgBytes, imgMime, imgModel, imgErr = s.generateHandDrawnSticker(ctx, cfg, "", "", desc)
+			}
+		} else {
+			imgBytes, imgMime, imgModel, imgErr = s.generateHandDrawnSticker(ctx, cfg, "", "", desc)
+		}
+
 		if imgErr == nil {
 			if url, saveErr := s.saveUploadBytes(imgBytes, extFromMime(imgMime)); saveErr == nil {
 				parsed.StickerURL = url
@@ -296,16 +409,218 @@ func (s *Service) ParseEcommerceLink(ctx context.Context, rawText string, genera
 		}
 	}
 
-	if !hasExplicitPrice && parsed.Price > 0 {
-		warnings = append(warnings, "原链接未公开售价，已按参考价估算，可点击微调")
+	// Transparently inform the user whether real page content/images were read vs fallback estimation.
+	if sourceURL != "" {
+		if !contentFetched && !imageFetched {
+			if clientBlocked || meta.Blocked {
+				warnings = append(warnings, fmt.Sprintf("%s页面需登录或触发访问验证，未抓到正文与实拍图，当前按标题估算；建议直接截图商品页用「相册图片识别」最准确", detectedPlatform))
+			} else {
+				warnings = append(warnings, fmt.Sprintf("原链接未公开商品正文与实拍图，当前按分享标题与检索估算；如需精准外观与售价，建议截图后用「相册图片识别」"))
+			}
+		} else if !imageFetched {
+			warnings = append(warnings, "已读取页面内容，但未抓到可用实拍图，贴纸已按商品信息绘制")
+		} else if !hasExplicitPrice && parsed.Price > 0 {
+			warnings = append(warnings, "原链接未公开售价，已按参考价估算，可点击微调")
+		}
+	} else if !hasExplicitPrice && parsed.Price > 0 {
+		warnings = append(warnings, "分享文案未包含明确售价，已按参考价估算，可点击微调")
 	}
+
 	if len(warnings) > 0 {
 		parsed.Warning = strings.Join(warnings, "；")
 	}
 
-	log.Printf("[ai] parse-link ok in %s vision=%s search=%v image=%s platform=%s name=%q price=%.0f",
-		time.Since(start).Round(time.Millisecond), parsed.VisionModel, usedSearch, parsed.ImageModelUsed, parsed.Platform, parsed.Name, parsed.Price)
+	log.Printf("[ai] parse-link ok in %s vision=%s search=%v content=%v imgs=%d imageModel=%s platform=%s name=%q price=%.0f",
+		time.Since(start).Round(time.Millisecond), parsed.VisionModel, usedSearch, contentFetched, len(downloadedImgs), parsed.ImageModelUsed, parsed.Platform, parsed.Name, parsed.Price)
 	return parsed, nil
+}
+
+func mergeClientPageContext(base pageMeta, c *LinkPageContext) pageMeta {
+	if c == nil {
+		return base
+	}
+	if u := strings.TrimSpace(c.FinalURL); isHTTPURL(u) {
+		base.FinalURL = u
+	}
+	if c.Blocked {
+		base.Blocked = true
+		return base
+	}
+	if t := cleanAndFilterMetaTitle(c.Title); t != "" {
+		base.Title = t
+	}
+	if body := cleanPageBodyText(c.PageText, 2400); body != "" && !isBlockedPageBody(body) {
+		base.BodyText = body
+		if base.Price == 0 {
+			base.Price = extractPriceFromBodyText(body)
+		}
+	} else if isBlockedPageBody(c.PageText) {
+		base.Blocked = true
+	}
+	for _, raw := range c.ImageURLs {
+		if norm := normalizeImageURL(raw, base.FinalURL); norm != "" && isLikelyProductImageURL(norm) {
+			base.ImageURLs = appendUniqueURL(base.ImageURLs, norm)
+		}
+	}
+	if base.ImageURL == "" && len(base.ImageURLs) > 0 {
+		base.ImageURL = base.ImageURLs[0]
+	}
+	return base
+}
+
+func mergePageMeta(primary, secondary pageMeta) pageMeta {
+	out := primary
+	if out.FinalURL == "" {
+		out.FinalURL = secondary.FinalURL
+	}
+	if out.Title == "" {
+		out.Title = secondary.Title
+	}
+	if out.Brand == "" {
+		out.Brand = secondary.Brand
+	}
+	if out.Description == "" {
+		out.Description = secondary.Description
+	}
+	if out.BodyText == "" {
+		out.BodyText = secondary.BodyText
+	} else if secondary.BodyText != "" && !strings.Contains(out.BodyText, secondary.BodyText) && len([]rune(out.BodyText)) < 400 {
+		out.BodyText = cleanPageBodyText(out.BodyText+"\n"+secondary.BodyText, 2400)
+	}
+	if out.Price == 0 && secondary.Price > 0 {
+		out.Price = secondary.Price
+	}
+	for _, u := range secondary.ImageURLs {
+		out.ImageURLs = appendUniqueURL(out.ImageURLs, u)
+	}
+	if secondary.ImageURL != "" {
+		out.ImageURLs = appendUniqueURL(out.ImageURLs, secondary.ImageURL)
+	}
+	if out.ImageURL == "" && len(out.ImageURLs) > 0 {
+		out.ImageURL = out.ImageURLs[0]
+	}
+	if !out.Blocked {
+		out.Blocked = secondary.Blocked
+	}
+	return out
+}
+
+func appendUniqueURL(list []string, u string) []string {
+	u = strings.TrimSpace(u)
+	if u == "" {
+		return list
+	}
+	for _, existing := range list {
+		if existing == u {
+			return list
+		}
+	}
+	return append(list, u)
+}
+
+func normalizeImageURL(raw, baseURL string) string {
+	s := strings.TrimSpace(html.UnescapeString(raw))
+	if s == "" || strings.HasPrefix(strings.ToLower(s), "data:") {
+		return ""
+	}
+	s = strings.ReplaceAll(s, `\u002F`, "/")
+	s = strings.ReplaceAll(s, `\/`, "/")
+	if strings.HasPrefix(s, "//") {
+		s = "https:" + s
+	}
+	if !isHTTPURL(s) && baseURL != "" {
+		if bu, err := url.Parse(baseURL); err == nil {
+			if rel, err := url.Parse(s); err == nil {
+				s = bu.ResolveReference(rel).String()
+			}
+		}
+	}
+	if !isHTTPURL(s) {
+		return ""
+	}
+	return s
+}
+
+func isLikelyProductImageURL(u string) bool {
+	lower := strings.ToLower(u)
+	if !isHTTPURL(lower) {
+		return false
+	}
+	skipSubstrings := []string{
+		"favicon", "apple-touch-icon", "sprite", "qrcode", "qr_code",
+		"avatar", "/logo", "logo.", "icon_", "badge", "placeholder",
+		"blank.gif", "1x1", ".svg", ".ico", "loading.", "captcha",
+		"epldktpk4k", "tracker", "beacon",
+	}
+	for _, bad := range skipSubstrings {
+		if strings.Contains(lower, bad) {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Service) downloadProductImages(ctx context.Context, urls []string, referer string, maxImages int) []downloadedImage {
+	if len(urls) == 0 || maxImages <= 0 {
+		return nil
+	}
+	client := &http.Client{Timeout: 6 * time.Second}
+	out := make([]downloadedImage, 0, maxImages)
+	seen := make(map[string]bool)
+
+	for _, raw := range urls {
+		if len(out) >= maxImages {
+			break
+		}
+		u := normalizeImageURL(raw, referer)
+		if u == "" || seen[u] || !isLikelyProductImageURL(u) {
+			continue
+		}
+		seen[u] = true
+
+		dlCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+		req, err := http.NewRequestWithContext(dlCtx, http.MethodGet, u, nil)
+		if err != nil {
+			cancel()
+			continue
+		}
+		req.Header.Set("User-Agent", "Mozilla/5.0 (iPhone; CPU iPhone OS 17_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Mobile/15E148 Safari/604.1")
+		req.Header.Set("Accept", "image/avif,image/webp,image/jpeg,image/png,image/*;q=0.8,*/*;q=0.5")
+		if isHTTPURL(referer) {
+			req.Header.Set("Referer", referer)
+		}
+
+		resp, err := client.Do(req)
+		if err != nil {
+			cancel()
+			continue
+		}
+		data, readErr := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		resp.Body.Close()
+		cancel()
+
+		if readErr != nil || resp.StatusCode < 200 || resp.StatusCode >= 300 || len(data) < 256 {
+			continue
+		}
+		mime := http.DetectContentType(data)
+		if !strings.HasPrefix(mime, "image/") {
+			ct := strings.ToLower(strings.Split(resp.Header.Get("Content-Type"), ";")[0])
+			if strings.HasPrefix(ct, "image/") {
+				mime = ct
+			} else {
+				continue
+			}
+		}
+		if strings.Contains(mime, "svg") || strings.Contains(mime, "icon") {
+			continue
+		}
+		out = append(out, downloadedImage{
+			SourceURL: u,
+			Bytes:     data,
+			MimeType:  mime,
+		})
+	}
+	return out
 }
 
 func extractFirstURL(s string) string {
@@ -387,18 +702,78 @@ func hasExplicitPriceInText(raw string) bool {
 	return false
 }
 
+func extractPriceFromBodyText(body string) float64 {
+	if m := reCurrencyPrice.FindString(body); m != "" {
+		if p := parsePriceValue(m); p > 0 && p < 500000 {
+			return p
+		}
+	}
+	if m := reKeywordPrice.FindString(body); m != "" {
+		if p := parsePriceValue(m); p > 0 && p < 500000 {
+			return p
+		}
+	}
+	return 0
+}
+
+func cleanPageBodyText(raw string, maxRunes int) string {
+	if strings.TrimSpace(raw) == "" {
+		return ""
+	}
+	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+	seen := make(map[string]bool)
+	kept := make([]string, 0, len(lines))
+	for _, line := range lines {
+		l := reSpaces.ReplaceAllString(strings.TrimSpace(html.UnescapeString(line)), " ")
+		if l == "" || seen[l] {
+			continue
+		}
+		seen[l] = true
+		kept = append(kept, l)
+	}
+	joined := strings.Join(kept, "\n")
+	runes := []rune(joined)
+	if len(runes) > maxRunes {
+		joined = string(runes[:maxRunes])
+	}
+	return strings.TrimSpace(joined)
+}
+
+func isBlockedPageBody(text string) bool {
+	t := strings.TrimSpace(text)
+	if t == "" {
+		return false
+	}
+	lower := strings.ToLower(t)
+	runes := len([]rune(t))
+	// Only classify as blocked if the page is short/thin AND dominated by login/CAPTCHA copy.
+	if runes > 500 && hasExplicitPriceInText(t) {
+		return false
+	}
+	gateSignals := []string{
+		"拖动下方滑块", "人机验证", "安全验证", "请完成验证", "扫码登录", "请先登录",
+		"登录后查看", "访问受限", "verify you are human", "captcha", "access denied",
+	}
+	for _, sig := range gateSignals {
+		if strings.Contains(lower, sig) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Service) fetchPublicPageMeta(ctx context.Context, rawURL string) pageMeta {
-	fetchCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	fetchCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return pageMeta{}
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1")
+	req.Header.Set("User-Agent", "Mozilla/5.0 (iPhone; CPU iPhone OS 17_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Mobile/15E148 Safari/604.1")
 	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9")
 
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := &http.Client{Timeout: 6 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
 		return pageMeta{}
@@ -417,17 +792,22 @@ func (s *Service) fetchPublicPageMeta(ctx context.Context, rawURL string) pageMe
 		return meta
 	}
 
-	rawBytes, err := io.ReadAll(io.LimitReader(resp.Body, 384<<10))
+	rawBytes, err := io.ReadAll(io.LimitReader(resp.Body, 768<<10))
 	if err != nil {
 		return meta
 	}
 	doc := string(rawBytes)
 
-	var ogTitle, twTitle, ogDesc, twDesc, ogImage, twImage, titleTag string
+	var ogTitle, twTitle, ogDesc, twDesc, titleTag string
+	var metaImages []string
 	if m := reTitleTag.FindStringSubmatch(doc); len(m) >= 2 {
 		titleTag = cleanMetaText(m[1])
+		if isBlockedMetaTitle(titleTag) {
+			meta.Blocked = true
+			return meta
+		}
 	}
-	for _, tag := range reMetaTag.FindAllString(doc, 80) {
+	for _, tag := range reMetaTag.FindAllString(doc, 100) {
 		pm := reAttrProp.FindStringSubmatch(tag)
 		cm := reAttrCont.FindStringSubmatch(tag)
 		if len(pm) < 2 || len(cm) < 2 {
@@ -452,13 +832,9 @@ func (s *Service) fetchPublicPageMeta(ctx context.Context, rawURL string) pageMe
 			if twDesc == "" {
 				twDesc = val
 			}
-		case "og:image":
-			if ogImage == "" && isHTTPURL(val) {
-				ogImage = val
-			}
-		case "twitter:image":
-			if twImage == "" && isHTTPURL(val) {
-				twImage = val
+		case "og:image", "twitter:image":
+			if u := normalizeImageURL(val, meta.FinalURL); u != "" && isLikelyProductImageURL(u) {
+				metaImages = appendUniqueURL(metaImages, u)
 			}
 		case "og:price:amount", "product:price:amount":
 			if meta.Price == 0 {
@@ -467,42 +843,142 @@ func (s *Service) fetchPublicPageMeta(ctx context.Context, rawURL string) pageMe
 		}
 	}
 
-	ldName, ldBrand, ldDesc, ldImage, ldPrice := extractJSONLDProduct(doc)
+	ldName, ldBrand, ldDesc, ldImages, ldPrice := extractJSONLDProduct(doc, meta.FinalURL)
+	ssrTitle, ssrDesc, ssrBrand, ssrImages, ssrPrice := extractSSRStateMeta(doc, meta.FinalURL)
 
-	for _, candidate := range []string{ldName, ogTitle, twTitle, titleTag} {
+	for _, candidate := range []string{ldName, ssrTitle, ogTitle, twTitle, titleTag} {
 		if cleaned := cleanAndFilterMetaTitle(candidate); cleaned != "" {
 			meta.Title = cleaned
 			break
 		}
 	}
-	for _, candidate := range []string{ldDesc, ogDesc, twDesc} {
-		if candidate != "" {
+	for _, candidate := range []string{ldDesc, ssrDesc, ogDesc, twDesc} {
+		if candidate != "" && !isGenericMetaDescription(candidate) {
 			meta.Description = candidate
 			break
 		}
 	}
-	if meta.Title == "" && isGenericMetaDescription(meta.Description) {
-		meta.Description = ""
+	if ssrDesc != "" && ssrDesc != meta.Description && len([]rune(ssrDesc)) > 30 {
+		meta.BodyText = cleanPageBodyText(ssrDesc, 1800)
 	}
-	if len([]rune(meta.Description)) > 200 {
-		meta.Description = string([]rune(meta.Description)[:200])
+	if len([]rune(meta.Description)) > 400 {
+		meta.Description = string([]rune(meta.Description)[:400])
 	}
 
-	for _, candidate := range []string{ldImage, ogImage, twImage} {
-		if isHTTPURL(candidate) {
-			meta.ImageURL = candidate
-			break
+	for _, group := range [][]string{ldImages, ssrImages, metaImages} {
+		for _, u := range group {
+			meta.ImageURLs = appendUniqueURL(meta.ImageURLs, u)
 		}
 	}
-	meta.Brand = ldBrand
+	if len(meta.ImageURLs) > 0 {
+		meta.ImageURL = meta.ImageURLs[0]
+	}
+
+	if ldBrand != "" {
+		meta.Brand = ldBrand
+	} else if ssrBrand != "" {
+		meta.Brand = ssrBrand
+	}
 	if meta.Price == 0 && ldPrice > 0 {
 		meta.Price = ldPrice
+	}
+	if meta.Price == 0 && ssrPrice > 0 {
+		meta.Price = ssrPrice
 	}
 
 	return meta
 }
 
-func extractJSONLDProduct(doc string) (name, brand, desc, image string, price float64) {
+// extractSSRStateMeta inspects embedded SSR state blobs such as Xiaohongshu's
+// `window.__INITIAL_STATE__` (used on note/explore pages and SSR item pages)
+// or Next.js `__NEXT_DATA__` to recover full title, body text, price, and images.
+func extractSSRStateMeta(doc, baseURL string) (title, desc, brand string, images []string, price float64) {
+	var rawJSON string
+	if m := reInitialState.FindStringSubmatch(doc); len(m) >= 2 {
+		rawJSON = strings.ReplaceAll(strings.TrimSpace(m[1]), ":undefined", ":null")
+	} else if m := reNextDataScript.FindStringSubmatch(doc); len(m) >= 2 {
+		rawJSON = strings.TrimSpace(m[1])
+	}
+	if rawJSON == "" {
+		return "", "", "", nil, 0
+	}
+
+	var root any
+	if err := json.Unmarshal([]byte(rawJSON), &root); err != nil {
+		return "", "", "", nil, 0
+	}
+
+	var walk func(node any, depth int)
+	walk = func(node any, depth int) {
+		if depth > 14 {
+			return
+		}
+		switch v := node.(type) {
+		case map[string]any:
+			for k, val := range v {
+				lk := strings.ToLower(k)
+				switch s := val.(type) {
+				case string:
+					cleaned := cleanMetaText(s)
+					switch lk {
+					case "title", "itemname", "goodsname", "productname", "name":
+						if title == "" && len([]rune(cleaned)) >= 3 && cleanAndFilterMetaTitle(cleaned) != "" {
+							// Avoid grabbing author nicknames or generic labels
+							if !strings.Contains(lk, "user") && !strings.Contains(lk, "nick") {
+								title = cleanAndFilterMetaTitle(cleaned)
+							}
+						}
+					case "desc", "description", "content", "detail", "subtitle":
+						if len([]rune(cleaned)) > len([]rune(desc)) && !isGenericMetaDescription(cleaned) {
+							desc = cleaned
+						}
+					case "brandname", "brand":
+						if brand == "" && cleaned != "" && !platformBrandNames[cleaned] {
+							brand = cleaned
+						}
+					case "urldefault", "urlpre", "imageurl", "mainimage", "coverurl", "picurl", "goodsimage":
+						if u := normalizeImageURL(s, baseURL); u != "" && isLikelyProductImageURL(u) {
+							images = appendUniqueURL(images, u)
+						}
+					}
+				case float64:
+					if price == 0 && (lk == "price" || lk == "saleprice" || lk == "minprice" || lk == "finalprice") {
+						if s > 0 && s < 500000 {
+							price = s
+						}
+					}
+				case []any:
+					if lk == "imagelist" || lk == "images" || lk == "pics" || lk == "gallery" {
+						for _, elem := range s {
+							if uStr, ok := elem.(string); ok {
+								if u := normalizeImageURL(uStr, baseURL); u != "" && isLikelyProductImageURL(u) {
+									images = appendUniqueURL(images, u)
+								}
+							} else {
+								walk(elem, depth+1)
+							}
+						}
+					} else {
+						walk(s, depth+1)
+					}
+				default:
+					walk(val, depth+1)
+				}
+			}
+		case []any:
+			for _, elem := range v {
+				walk(elem, depth+1)
+			}
+		}
+	}
+	walk(root, 0)
+	if len(images) > 6 {
+		images = images[:6]
+	}
+	return title, desc, brand, images, price
+}
+
+func extractJSONLDProduct(doc, baseURL string) (name, brand, desc string, images []string, price float64) {
 	matches := reJSONLDScript.FindAllStringSubmatch(doc, 10)
 	for _, m := range matches {
 		if len(m) < 2 {
@@ -535,16 +1011,16 @@ func extractJSONLDProduct(doc string) (name, brand, desc, image string, price fl
 					}
 				}
 			}
-			if image == "" {
-				image = extractJSONLDImage(prod["image"])
+			for _, u := range extractJSONLDImages(prod["image"], baseURL) {
+				images = appendUniqueURL(images, u)
 			}
 			if price == 0 {
 				price = extractJSONLDPrice(prod["offers"])
 			}
-			return name, brand, desc, image, price
+			return name, brand, desc, images, price
 		}
 	}
-	return "", "", "", "", 0
+	return "", "", "", nil, 0
 }
 
 func findJSONLDProductNode(node any) map[string]any {
@@ -582,24 +1058,27 @@ func isJSONLDProductType(t any) bool {
 	return false
 }
 
-func extractJSONLDImage(img any) string {
+func extractJSONLDImages(img any, baseURL string) []string {
+	var out []string
 	switch v := img.(type) {
 	case string:
-		if isHTTPURL(strings.TrimSpace(v)) {
-			return strings.TrimSpace(v)
+		if u := normalizeImageURL(v, baseURL); u != "" && isLikelyProductImageURL(u) {
+			out = append(out, u)
 		}
 	case []any:
 		for _, item := range v {
-			if u := extractJSONLDImage(item); u != "" {
-				return u
+			for _, u := range extractJSONLDImages(item, baseURL) {
+				out = appendUniqueURL(out, u)
 			}
 		}
 	case map[string]any:
-		if u, ok := v["url"].(string); ok && isHTTPURL(strings.TrimSpace(u)) {
-			return strings.TrimSpace(u)
+		if u, ok := v["url"].(string); ok {
+			if norm := normalizeImageURL(u, baseURL); norm != "" && isLikelyProductImageURL(norm) {
+				out = append(out, norm)
+			}
 		}
 	}
-	return ""
+	return out
 }
 
 func extractJSONLDPrice(offers any) float64 {

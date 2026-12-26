@@ -23,6 +23,51 @@ class IncomingSharePayload {
   }
 }
 
+class WebPageSnapshot {
+  const WebPageSnapshot({
+    this.finalUrl = '',
+    this.title = '',
+    this.pageText = '',
+    this.imageUrls = const [],
+    this.blocked = false,
+  });
+
+  final String finalUrl;
+  final String title;
+  final String pageText;
+  final List<String> imageUrls;
+  final bool blocked;
+
+  bool get hasAnySignal =>
+      blocked ||
+      title.isNotEmpty ||
+      pageText.isNotEmpty ||
+      imageUrls.isNotEmpty;
+
+  Map<String, dynamic> toJson() => {
+        if (finalUrl.isNotEmpty) 'finalUrl': finalUrl,
+        if (title.isNotEmpty) 'title': title,
+        if (pageText.isNotEmpty) 'pageText': pageText,
+        if (imageUrls.isNotEmpty) 'imageUrls': imageUrls,
+        if (blocked) 'blocked': true,
+      };
+
+  factory WebPageSnapshot.fromMap(Map<dynamic, dynamic> map) {
+    final rawImgs = map['imageUrls'] as List<dynamic>? ?? const [];
+    return WebPageSnapshot(
+      finalUrl: map['finalUrl'] as String? ?? '',
+      title: map['title'] as String? ?? '',
+      pageText: map['pageText'] as String? ?? '',
+      imageUrls: rawImgs
+          .whereType<String>()
+          .map((s) => s.trim())
+          .where((s) => s.isNotEmpty)
+          .toList(),
+      blocked: map['blocked'] as bool? ?? false,
+    );
+  }
+}
+
 class NativeWidgetState {
   const NativeWidgetState({
     this.thumbsDir = '',
@@ -187,6 +232,27 @@ class NativeBridgeService {
     try {
       await _channel.invokeMethod<void>('updateHomeWidget');
     } catch (_) {}
+  }
+
+  Future<WebPageSnapshot?> fetchWebPageSnapshot(
+    String url, {
+    int timeoutMs = 8500,
+  }) async {
+    if (!Platform.isAndroid) return null;
+    if (!url.startsWith('http://') && !url.startsWith('https://')) return null;
+    try {
+      final res = await _channel
+          .invokeMethod<dynamic>('fetchWebPageSnapshot', {
+            'url': url,
+            'timeoutMs': timeoutMs,
+          })
+          .timeout(Duration(milliseconds: timeoutMs + 2000));
+      if (res is Map) {
+        final snap = WebPageSnapshot.fromMap(res);
+        if (snap.hasAnySignal) return snap;
+      }
+    } catch (_) {}
+    return null;
   }
 
   Future<String> saveFileToDownloads({

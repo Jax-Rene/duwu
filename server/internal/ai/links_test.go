@@ -211,8 +211,8 @@ func TestParseEcommerceLinkXiaohongshuCSRShellAndGrounding(t *testing.T) {
 	if res.Name != "lululemon MVT 运动速干长袖" || res.Brand != "lululemon" || res.Category != "穿戴" || res.Price != 680 || res.Platform != "小红书" {
 		t.Fatalf("unexpected xhs parse result: %+v", res)
 	}
-	if !strings.Contains(res.Warning, "原链接未公开售价") {
-		t.Fatalf("expected reference price warning, got %q", res.Warning)
+	if !strings.Contains(res.Warning, "原链接未公开商品正文与实拍图") {
+		t.Fatalf("expected honest unparsed content warning, got %q", res.Warning)
 	}
 }
 
@@ -368,5 +368,189 @@ func TestParseEcommerceLinkShareCopyCluesAndJSONLD(t *testing.T) {
 				t.Fatalf("for %s expected prompt to contain %q, got:\n%s", tc.name, tc.wantClue, gotPrompt)
 			}
 		})
+	}
+}
+
+func TestParseEcommerceLinkMultimodalClientContextAndPhotoToSticker(t *testing.T) {
+	// Valid >256-byte JPEG payload so image downloader accepts it as a real product image.
+	realProductJpeg := append([]byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46}, make([]byte, 400)...)
+	fakeStickerJpeg := append([]byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46}, make([]byte, 128)...)
+	fakeStickerB64 := base64.StdEncoding.EncodeToString(fakeStickerJpeg)
+
+	imgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/jpeg")
+		_, _ = w.Write(realProductJpeg)
+	}))
+	defer imgSrv.Close()
+
+	var (
+		visionSawImage   bool
+		visionPromptText string
+		stickerSawImage  bool
+	)
+	aiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		inputs, _ := req["input"].([]any)
+		_, isImageGen := req["response_modalities"]
+
+		if isImageGen {
+			for _, raw := range inputs {
+				if m, ok := raw.(map[string]any); ok && m["type"] == "image" && m["data"] != "" {
+					stickerSawImage = true
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":     "sticker_mm",
+				"status": "completed",
+				"steps": []map[string]any{
+					{
+						"type": "model_output",
+						"content": []map[string]any{
+							{"type": "image", "mime_type": "image/jpeg", "data": fakeStickerB64},
+						},
+					},
+				},
+			})
+			return
+		}
+
+		for _, raw := range inputs {
+			if m, ok := raw.(map[string]any); ok {
+				if m["type"] == "image" && m["data"] != "" {
+					visionSawImage = true
+				}
+				if m["type"] == "text" {
+					visionPromptText, _ = m["text"].(string)
+				}
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":     "vision_mm",
+			"status": "completed",
+			"steps": []map[string]any{
+				{
+					"type": "model_output",
+					"content": []map[string]any{
+						{
+							"type": "text",
+							"text": `{"name":"lululemon MVT 运动速干长袖 炭灰","brand":"lululemon","category":"穿戴","price":680,"platform":"小红书","room":"卧室","container":"衣柜","reason":"无缝编织透气速干长袖，炭灰修身剪裁"}`,
+						},
+					},
+				},
+			},
+		})
+	}))
+	defer aiSrv.Close()
+
+	svc := ai.NewService(t.TempDir(), t.TempDir())
+	_, _ = svc.SaveConfig(ai.Config{APIKey: "AIzaTestKey123456", BaseURL: aiSrv.URL})
+
+	pageCtx := &ai.LinkPageContext{
+		FinalURL:  "https://www.xiaohongshu.com/goods-detail/6a87df433ba4d6000150371a",
+		Title:     "lululemon Metal Vent Tech 男士运动速干长袖T恤",
+		PageText:  "lululemon Metal Vent Tech MVT运动速干长袖\n¥680\n颜色：炭灰色\n面料：无缝网眼透气速干防异味技术",
+		ImageURLs: []string{imgSrv.URL + "/mvt_main.jpg"},
+	}
+	res, err := svc.ParseEcommerceLinkWithContext(
+		context.Background(),
+		"【小红书】MVT运动速干长袖 😆 38xkyiZe78L 😆 https://xhslink.com/m/4RFuNsUFlgm CZ3581",
+		true,
+		pageCtx,
+	)
+	if err != nil {
+		t.Fatalf("multimodal parse failed: %v", err)
+	}
+	if !visionSawImage {
+		t.Fatalf("expected Gemini Vision call to receive downloaded product image")
+	}
+	if !strings.Contains(visionPromptText, "无缝网眼透气速干防异味技术") {
+		t.Fatalf("expected full rendered pageText in prompt, got:\n%s", visionPromptText)
+	}
+	if !stickerSawImage {
+		t.Fatalf("expected sticker generation to use downloaded product photo instead of text-only")
+	}
+	if !res.ContentFetched || !res.ImageFetched {
+		t.Fatalf("expected ContentFetched=true and ImageFetched=true, got %+v", res)
+	}
+	if !strings.HasPrefix(res.ImageURL, "/uploads/") {
+		t.Fatalf("expected downloaded product photo cached at /uploads/..., got %q", res.ImageURL)
+	}
+	if !strings.HasPrefix(res.StickerURL, "/uploads/") {
+		t.Fatalf("expected sticker cached at /uploads/..., got %q", res.StickerURL)
+	}
+}
+
+func TestParseEcommerceLinkSSRInitialStateAndBlockedWarning(t *testing.T) {
+	realJpeg := append([]byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46}, make([]byte, 400)...)
+	imgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/jpeg")
+		_, _ = w.Write(realJpeg)
+	}))
+	defer imgSrv.Close()
+
+	// Mock Xiaohongshu SSR note page embedding window.__INITIAL_STATE__
+	ssrSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<html><head><title>小红书</title></head><body><script>window.__INITIAL_STATE__={"note":{"noteDetailMap":{"abc":{"note":{"title":"实穿测评 lululemon MVT 长袖","desc":"面料轻薄透气，跑步撸铁不闷汗，专柜价680元","imageList":[{"urlDefault":"` + imgSrv.URL + `/note1.jpg"}]}}}},"extra":undefined};</script></body></html>`))
+	}))
+	defer ssrSrv.Close()
+
+	var sawImage bool
+	var capturedPrompt string
+	aiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		for _, raw := range req["input"].([]any) {
+			if m, ok := raw.(map[string]any); ok {
+				if m["type"] == "image" {
+					sawImage = true
+				}
+				if m["type"] == "text" {
+					capturedPrompt, _ = m["text"].(string)
+				}
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":     "ssr_1",
+			"status": "completed",
+			"steps": []map[string]any{
+				{
+					"type": "model_output",
+					"content": []map[string]any{
+						{"type": "text", "text": `{"name":"lululemon MVT 运动长袖","brand":"lululemon","category":"穿戴","price":680,"platform":"小红书","reason":"轻薄透气，跑步撸铁不闷汗"}`},
+					},
+				},
+			},
+		})
+	}))
+	defer aiSrv.Close()
+
+	svc := ai.NewService(t.TempDir(), t.TempDir())
+	_, _ = svc.SaveConfig(ai.Config{APIKey: "AIzaTestKey123456", BaseURL: aiSrv.URL})
+
+	res, err := svc.ParseEcommerceLink(context.Background(), "【小红书】"+ssrSrv.URL, false)
+	if err != nil {
+		t.Fatalf("ssr parse failed: %v", err)
+	}
+	if !sawImage || !res.ContentFetched || !res.ImageFetched {
+		t.Fatalf("expected SSR state title/desc/image extracted & sent to Vision, got sawImage=%v res=%+v", sawImage, res)
+	}
+	if !strings.Contains(capturedPrompt, "面料轻薄透气") {
+		t.Fatalf("expected SSR desc in prompt, got:\n%s", capturedPrompt)
+	}
+
+	// Blocked page context should produce honest login/verification warning without hitting network
+	blockedRes, err := svc.ParseEcommerceLinkWithContext(
+		context.Background(),
+		"【小红书】MVT运动速干长袖 "+ssrSrv.URL+"/blocked",
+		false,
+		&ai.LinkPageContext{Blocked: true},
+	)
+	if err != nil {
+		t.Fatalf("blocked fallback failed: %v", err)
+	}
+	if !strings.Contains(blockedRes.Warning, "需登录或触发访问验证") {
+		t.Fatalf("expected honest blocked warning, got %q", blockedRes.Warning)
 	}
 }

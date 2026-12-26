@@ -301,9 +301,11 @@ class _OrderImportPageState extends State<OrderImportPage> {
             ),
           );
         }
-        final sourceHint = autoTriggered ? '已自动读取剪贴板并完成抓取' : '已完成抓取渲染';
+        final sourceHint = res.contentFetched && res.imageFetched
+            ? '已深度抓取商品页正文与实拍图并生成同款手绘贴纸'
+            : (autoTriggered ? '已自动读取剪贴板并完成解析' : '已完成解析');
         if (res.warning.isNotEmpty) {
-          _notice = '$sourceHint（${res.warning}）';
+          _notice = res.warning;
         } else if (dupInBatch) {
           _notice = '该商品已在待导入列表中，可直接核对后导入';
         } else {
