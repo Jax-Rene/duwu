@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/cupertino.dart';
@@ -12,6 +13,7 @@ import '../../core/theme.dart';
 import '../../core/widgets.dart';
 import '../app_view_model.dart';
 import '../settings/settings_page.dart';
+import 'item_detail_page.dart';
 import 'order_import_page.dart';
 
 export '../../core/form_validation.dart';
@@ -62,23 +64,107 @@ Future<void> showAddItemSheet(
   File? initialPhotoFile,
   bool initialHidden = false,
   DateTime Function()? nowProvider,
-}) {
-  return showModalBottomSheet<void>(
-    context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    backgroundColor: context.g.surface,
-    shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+}) async {
+  ShortcutNavigationGuard.bumpSavedItemNoticeEpoch();
+  ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
+  var sheetActive = true;
+  final unregisterBlocker = ShortcutNavigationGuard.registerBlocker(
+    () => sheetActive && context.mounted,
+  );
+  final AssetItem? savedItem;
+  try {
+    savedItem = await showModalBottomSheet<AssetItem>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: context.g.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+      ),
+      builder: (_) => _AddItemSheetBody(
+        vm: vm,
+        initialItem: initialItem,
+        fulfillingWish: fulfillingWish,
+        initialPhotoFile: initialPhotoFile,
+        initialHidden: initialHidden,
+        nowProvider: nowProvider,
+        onDispose: unregisterBlocker,
+      ),
+    );
+  } finally {
+    sheetActive = false;
+    unregisterBlocker();
+  }
+  if (savedItem == null ||
+      initialItem != null ||
+      savedItem.hidden ||
+      !context.mounted) {
+    return;
+  }
+  final latest = vm.findItemById(savedItem.id);
+  if (latest == null || latest.hidden) return;
+  if (vm.filteredItems.any((e) => e.id == latest.id)) return;
+
+  final navigator = Navigator.maybeOf(context);
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  if (navigator == null || messenger == null) return;
+  final topRoute = ShortcutNavigationGuard.peekTopRoute(navigator);
+  if (ShortcutNavigationGuard.hasActiveBlocker ||
+      (topRoute != null && !topRoute.isFirst)) {
+    return;
+  }
+
+  final c = context.g;
+  final savedId = latest.id;
+  final epoch = ShortcutNavigationGuard.bumpSavedItemNoticeEpoch();
+  messenger.hideCurrentSnackBar();
+  final controller = messenger.showSnackBar(
+    SnackBar(
+      content: Text(
+        '已保存，当前筛选未显示',
+        style: TextStyle(color: c.actionFg),
+      ),
+      backgroundColor: c.actionBg,
+      behavior: SnackBarBehavior.floating,
+      margin: EdgeInsets.fromLTRB(
+        16,
+        0,
+        16,
+        MediaQuery.paddingOf(context).bottom + 78,
+      ),
+      duration: const Duration(seconds: 4),
+      action: SnackBarAction(
+        label: '查看',
+        textColor: c.actionFg,
+        onPressed: () {
+          if (epoch != ShortcutNavigationGuard.savedItemNoticeEpoch) return;
+          ShortcutNavigationGuard.bumpSavedItemNoticeEpoch();
+          if (!navigator.mounted || ShortcutNavigationGuard.hasActiveBlocker) {
+            return;
+          }
+          final activeTop = ShortcutNavigationGuard.peekTopRoute(navigator);
+          if (activeTop != null && !activeTop.isFirst) return;
+          final current = vm.findItemById(savedId);
+          if (current == null || current.hidden) return;
+          navigator.push(
+            CupertinoPageRoute<void>(
+              settings: const RouteSettings(
+                name: ShortcutNavigationGuard.itemDetailRouteName,
+              ),
+              builder: (_) => ItemDetailPage(vm: vm, itemId: current.id),
+            ),
+          );
+        },
+      ),
     ),
-    builder: (_) => _AddItemSheetBody(
-      vm: vm,
-      initialItem: initialItem,
-      fulfillingWish: fulfillingWish,
-      initialPhotoFile: initialPhotoFile,
-      initialHidden: initialHidden,
-      nowProvider: nowProvider,
-    ),
+  );
+  unawaited(
+    controller.closed.then((reason) {
+      if (reason != SnackBarClosedReason.action &&
+          epoch == ShortcutNavigationGuard.savedItemNoticeEpoch) {
+        ShortcutNavigationGuard.bumpSavedItemNoticeEpoch();
+      }
+    }),
   );
 }
 
@@ -90,6 +176,7 @@ class _AddItemSheetBody extends StatefulWidget {
     this.initialPhotoFile,
     this.initialHidden = false,
     this.nowProvider,
+    this.onDispose,
   });
 
   final AppViewModel vm;
@@ -98,6 +185,7 @@ class _AddItemSheetBody extends StatefulWidget {
   final File? initialPhotoFile;
   final bool initialHidden;
   final DateTime Function()? nowProvider;
+  final VoidCallback? onDispose;
 
   @override
   State<_AddItemSheetBody> createState() => _AddItemSheetBodyState();
@@ -242,6 +330,7 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
 
   @override
   void dispose() {
+    widget.onDispose?.call();
     _nameCtrl.removeListener(_onNameChanged);
     _priceCtrl.removeListener(_onPriceChanged);
     _priceFocus.dispose();
@@ -608,7 +697,7 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
         await widget.vm.saveItem(item);
       }
       saved = true;
-      if (mounted) Navigator.pop(context);
+      if (mounted) Navigator.pop(context, item);
     } catch (e) {
       if (mounted) {
         setState(() {

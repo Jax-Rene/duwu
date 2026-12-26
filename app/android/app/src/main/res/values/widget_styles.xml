@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- API 24-25 fallback: autosize is unavailable before API 26, so let text wrap vertically. -->
+    <style name="WidgetDuwuAutosizeText">
+        <item name="android:layout_height">wrap_content</item>
+    </style>
+
+    <style name="WidgetDuwuAutosizeDailyValue" parent="WidgetDuwuAutosizeText" />
+
+    <style name="WidgetDuwuAutosizeTotalLine" parent="WidgetDuwuAutosizeText" />
+
+    <style name="WidgetDuwuAutosizeStillLifeMeta" parent="WidgetDuwuAutosizeText" />
+
+    <style name="WidgetDuwuAutosizeWishSub" parent="WidgetDuwuAutosizeText" />
+
+    <style name="WidgetDuwuAutosizeWishStatus" parent="WidgetDuwuAutosizeText">
+        <item name="android:layout_width">wrap_content</item>
+    </style>
+</resources>

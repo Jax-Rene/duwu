@@ -22,6 +22,7 @@ class ItemDetailPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    ShortcutNavigationGuard.markPoppableRoute(ModalRoute.of(context));
     final c = context.g;
 
     return ListenableBuilder(
@@ -59,6 +60,7 @@ class ItemDetailPage extends StatelessWidget {
           appBar: AppBar(
             backgroundColor: c.canvas,
             leading: IconButton(
+              tooltip: MaterialLocalizations.of(context).backButtonTooltip,
               icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 19),
               onPressed: () => Navigator.pop(context),
             ),

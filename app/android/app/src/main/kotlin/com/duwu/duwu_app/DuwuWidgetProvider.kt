@@ -6,6 +6,10 @@ import android.appwidget.AppWidgetProvider
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.text.style.RelativeSizeSpan
 import android.widget.RemoteViews
 
 /** 4x2 日均 — minimalist daily-cost hero card with in-place privacy toggle. */
@@ -32,10 +36,15 @@ class DuwuWidgetProvider : AppWidgetProvider() {
             val masked = DuwuWidgetStore.isPrivacyMasked(context)
 
             val dailyText = if (masked) "¥ •••" else DuwuWidgetStore.formatDaily(data.totalDailyCost)
+            val dailyLabel = SpannableString("$dailyText /天").apply {
+                val flags = Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                setSpan(RelativeSizeSpan(0.46f), dailyText.length, length, flags)
+                setSpan(ForegroundColorSpan(palette.ink2), dailyText.length, length, flags)
+            }
             val totalLine = if (masked) {
                 "总资产 ¥ ••••• · ${data.inUseCount} 件"
             } else {
-                "总资产 ${DuwuWidgetStore.formatMoneyInt(data.totalActiveValue)} · ${data.inUseCount} 件"
+                "总资产 ${DuwuWidgetStore.formatMoney(data.totalActiveValue)} · ${data.inUseCount} 件"
             }
 
             val views = RemoteViews(context.packageName, R.layout.widget_duwu).apply {
@@ -54,10 +63,9 @@ class DuwuWidgetProvider : AppWidgetProvider() {
 
                 setTextColor(R.id.widget_daily_label, palette.ink3)
                 setTextColor(R.id.widget_daily_value, palette.ink)
-                setTextColor(R.id.widget_daily_unit, palette.ink2)
                 setTextColor(R.id.widget_total_line, palette.ink3)
 
-                setTextViewText(R.id.widget_daily_value, dailyText)
+                setTextViewText(R.id.widget_daily_value, dailyLabel)
                 setTextViewText(R.id.widget_total_line, totalLine)
             }
 

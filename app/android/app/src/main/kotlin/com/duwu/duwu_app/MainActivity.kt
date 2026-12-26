@@ -27,6 +27,7 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.FileOutputStream
+import java.lang.ref.WeakReference
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
@@ -38,6 +39,7 @@ class MainActivity : FlutterActivity() {
     private var isFlutterShareReady: Boolean = false
     private var installerChannel: MethodChannel? = null
     private var nativeChannel: MethodChannel? = null
+    private var widgetPrivacyListener: ((Boolean) -> Unit)? = null
     private var pendingNotificationResult: MethodChannel.Result? = null
     private val imageExecutor = Executors.newSingleThreadExecutor()
     private val installExecutor = Executors.newSingleThreadExecutor()
@@ -199,24 +201,49 @@ class MainActivity : FlutterActivity() {
                         val theme = call.argument<String>("theme")
                         val privacy = call.argument<Boolean>("privacy")
                         val syncPrivacy = call.argument<Boolean>("syncPrivacy") ?: false
-                        DuwuWidgetStore.saveSyncPayload(
-                            this,
-                            payloadJson,
-                            theme,
-                            privacy,
-                            syncPrivacy,
+                        if (syncPrivacy && privacy == null) {
+                            result.error("INVALID_PRIVACY", "Missing widget privacy value", null)
+                            return@setMethodCallHandler
+                        }
+                        runWidgetChannelTask(
+                            channel = ch,
+                            result = result,
+                            errorCode = "WIDGET_SYNC_FAILED",
+                            errorMessage = "Failed to sync home widgets",
+                            work = { appContext ->
+                                val saved = DuwuWidgetStore.saveSyncPayload(
+                                    appContext,
+                                    payloadJson,
+                                    theme,
+                                    privacy,
+                                    syncPrivacy,
+                                )
+                                if (saved) {
+                                    DuwuWidgetStore.refreshAllWidgets(appContext)
+                                }
+                                saved
+                            },
+                            deliver = { res, saved ->
+                                if (saved) {
+                                    res.success(true)
+                                } else {
+                                    res.error("WIDGET_SYNC_FAILED", "Failed to persist widget state", null)
+                                }
+                            },
                         )
-                        DuwuWidgetStore.refreshAllWidgets(this)
-                        result.success(true)
                     }
                     "getWidgetState" -> {
-                        result.success(
-                            mapOf(
-                                "thumbsDir" to DuwuWidgetStore.thumbsDir(this).absolutePath,
-                                "theme" to DuwuWidgetStore.getTheme(this),
-                                "privacy" to DuwuWidgetStore.isPrivacyMasked(this),
-                                "canPin" to DuwuWidgetStore.canPinWidgets(this),
-                            )
+                        runWidgetChannelTask(
+                            channel = ch,
+                            result = result,
+                            errorCode = "WIDGET_STATE_FAILED",
+                            errorMessage = "Failed to read widget state",
+                            work = { appContext ->
+                                DuwuWidgetStore.readWidgetState(appContext)
+                            },
+                            deliver = { res, state ->
+                                res.success(state)
+                            },
                         )
                     }
                     "requestPinWidget" -> {
@@ -224,8 +251,19 @@ class MainActivity : FlutterActivity() {
                         result.success(DuwuWidgetStore.requestPinWidget(this, kind))
                     }
                     "updateHomeWidget" -> {
-                        DuwuWidgetStore.refreshAllWidgets(this)
-                        result.success(true)
+                        runWidgetChannelTask(
+                            channel = ch,
+                            result = result,
+                            errorCode = "WIDGET_REFRESH_FAILED",
+                            errorMessage = "Failed to refresh home widgets",
+                            work = { appContext ->
+                                DuwuWidgetStore.refreshAllWidgets(appContext)
+                                true
+                            },
+                            deliver = { res, ok ->
+                                res.success(ok)
+                            },
+                        )
                     }
                     "fetchWebPageSnapshot" -> {
                         val url = call.argument<String>("url")?.trim() ?: ""
@@ -303,15 +341,76 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
+        registerWidgetPrivacyListener(nativeChannel!!)
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        unregisterWidgetPrivacyListener()
         installerChannel?.setMethodCallHandler(null)
         installerChannel = null
         nativeChannel?.setMethodCallHandler(null)
         nativeChannel = null
         isFlutterShareReady = false
         super.cleanUpFlutterEngine(flutterEngine)
+    }
+
+    private fun isNativeChannelActive(channel: MethodChannel): Boolean =
+        !isActivityDestroyed && !isFinishing && !isDestroyed && nativeChannel === channel
+
+    private fun registerWidgetPrivacyListener(channel: MethodChannel) {
+        unregisterWidgetPrivacyListener()
+        val activityRef = WeakReference(this)
+        val channelRef = WeakReference(channel)
+        // Store listener strongly only on this Activity; DuwuWidgetStore keeps a WeakReference.
+        val listener: (Boolean) -> Unit = { masked ->
+            DuwuWidgetStore.postToMainThread {
+                val activity = activityRef.get() ?: return@postToMainThread
+                val activeChannel = channelRef.get() ?: return@postToMainThread
+                if (!activity.isNativeChannelActive(activeChannel)) return@postToMainThread
+                runCatching {
+                    activeChannel.invokeMethod("onWidgetStateChanged", mapOf("privacy" to masked))
+                }
+            }
+        }
+        widgetPrivacyListener = listener
+        DuwuWidgetStore.registerPrivacyChangedListener(listener)
+    }
+
+    private fun unregisterWidgetPrivacyListener() {
+        val listener = widgetPrivacyListener ?: return
+        widgetPrivacyListener = null
+        DuwuWidgetStore.unregisterPrivacyChangedListener(listener)
+    }
+
+    // Runs widget IO/refreshes sequentially off the UI thread without pinning the Activity;
+    // submitted operations still finish if the Activity is destroyed, while stale channel replies are skipped.
+    private fun <T> runWidgetChannelTask(
+        channel: MethodChannel,
+        result: MethodChannel.Result,
+        errorCode: String,
+        errorMessage: String,
+        work: (Context) -> T,
+        deliver: (MethodChannel.Result, T) -> Unit,
+    ) {
+        val appContext = applicationContext
+        val activityRef = WeakReference(this)
+        val channelRef = WeakReference(channel)
+        val submitted = DuwuWidgetStore.enqueue {
+            val outcome = runCatching { work(appContext) }
+            DuwuWidgetStore.postToMainThread {
+                val activity = activityRef.get() ?: return@postToMainThread
+                val activeChannel = channelRef.get() ?: return@postToMainThread
+                if (!activity.isNativeChannelActive(activeChannel)) return@postToMainThread
+                runCatching {
+                    outcome
+                        .onSuccess { value -> deliver(result, value) }
+                        .onFailure { result.error(errorCode, errorMessage, null) }
+                }
+            }
+        }
+        if (!submitted && isNativeChannelActive(channel)) {
+            runCatching { result.error(errorCode, errorMessage, null) }
+        }
     }
 
     override fun onRequestPermissionsResult(
@@ -774,6 +873,7 @@ class MainActivity : FlutterActivity() {
         activeShareSeq.incrementAndGet()
         clearPendingInitialShare()
         isFlutterShareReady = false
+        unregisterWidgetPrivacyListener()
         installerChannel?.setMethodCallHandler(null)
         installerChannel = null
         nativeChannel?.setMethodCallHandler(null)

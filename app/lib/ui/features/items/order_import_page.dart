@@ -171,10 +171,16 @@ class _OrderImportPageState extends State<OrderImportPage> {
   String? _notice;
   String? _detectedPlatform;
   bool _needsKey = false;
+  bool _routePopped = false;
+  bool _watchedRoutePop = false;
+  VoidCallback? _unregisterShortcutBlocker;
 
   @override
   void initState() {
     super.initState();
+    _unregisterShortcutBlocker = ShortcutNavigationGuard.registerBlocker(
+      () => mounted && !_routePopped,
+    );
     final initial = widget.initialShareText?.trim() ?? '';
     if (initial.isNotEmpty) {
       // Prefill only; never auto-read clipboard or auto-submit share text.
@@ -187,7 +193,20 @@ class _OrderImportPageState extends State<OrderImportPage> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_watchedRoutePop) {
+      final route = ModalRoute.of(context);
+      if (route != null) {
+        _watchedRoutePop = true;
+        route.popped.whenComplete(() => _routePopped = true);
+      }
+    }
+  }
+
+  @override
   void dispose() {
+    _unregisterShortcutBlocker?.call();
     _linkCtrl.dispose();
     super.dispose();
   }

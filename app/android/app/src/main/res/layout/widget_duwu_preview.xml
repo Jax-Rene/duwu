@@ -1,0 +1,116 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Static preview layout for Android 12+ AppWidgetPicker (RemoteViews-safe, masked sample values only). -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_bg_light"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingLeft="18dp"
+    android:paddingTop="10dp"
+    android:paddingRight="16dp"
+    android:paddingBottom="10dp">
+
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="match_parent"
+        android:layout_weight="1"
+        android:gravity="center_vertical"
+        android:orientation="vertical">
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <ImageView
+                android:layout_width="14dp"
+                android:layout_height="14dp"
+                android:contentDescription="渡物"
+                android:src="@drawable/ic_duwu_boat"
+                android:tint="#6B655D" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginLeft="5dp"
+                android:ellipsize="end"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:text="今日日均"
+                android:textColor="#969087"
+                android:textSize="12sp" />
+
+            <ImageView
+                android:layout_width="13dp"
+                android:layout_height="13dp"
+                android:layout_marginLeft="6dp"
+                android:contentDescription="隐私遮罩"
+                android:src="@drawable/ic_duwu_eye_off"
+                android:tint="#969087" />
+        </LinearLayout>
+
+        <!-- Keep masked amount and unit together with the same autosize height as runtime. -->
+        <TextView
+            style="@style/WidgetDuwuAutosizeDailyValue"
+            android:layout_width="match_parent"
+            android:layout_marginTop="2dp"
+            android:ellipsize="end"
+            android:gravity="bottom|left"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:text="¥•••• /天"
+            android:textColor="#1B1A17"
+            android:textSize="26sp"
+            android:textStyle="bold" />
+
+        <TextView
+            style="@style/WidgetDuwuAutosizeTotalLine"
+            android:layout_width="match_parent"
+            android:layout_marginTop="3dp"
+            android:ellipsize="end"
+            android:gravity="center_vertical|left"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:text="总资产 ¥•••• · 12 件"
+            android:textColor="#969087"
+            android:textSize="12sp" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginLeft="12dp"
+        android:gravity="center_horizontal"
+        android:orientation="vertical">
+
+        <FrameLayout
+            android:layout_width="38dp"
+            android:layout_height="38dp"
+            android:background="@drawable/widget_circle_solid_light">
+
+            <ImageView
+                android:layout_width="18dp"
+                android:layout_height="18dp"
+                android:layout_gravity="center"
+                android:contentDescription="记一物"
+                android:src="@drawable/ic_duwu_plus" />
+        </FrameLayout>
+
+        <FrameLayout
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/widget_circle_subtle_light">
+
+            <ImageView
+                android:layout_width="15dp"
+                android:layout_height="15dp"
+                android:layout_gravity="center"
+                android:contentDescription="搜索"
+                android:src="@drawable/ic_duwu_search"
+                android:tint="#1B1A17" />
+        </FrameLayout>
+    </LinearLayout>
+</LinearLayout>

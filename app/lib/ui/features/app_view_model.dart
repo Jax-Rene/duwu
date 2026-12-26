@@ -30,6 +30,7 @@ class AppViewModel extends ChangeNotifier {
   Future<bool>? _inFlightSyncNow;
   String? _lastSyncError;
   int _widgetSyncGeneration = 0;
+  int _widgetPrivacyOpEpoch = 0;
   bool _widgetThumbSyncInFlight = false;
   bool _widgetThumbResyncQueued = false;
   bool _disposed = false;
@@ -248,14 +249,16 @@ class AppViewModel extends ChangeNotifier {
       prefs: prefs,
       privacy: syncPrivacy ? _privacyMode : prefs.defaultPrivacy,
       syncPrivacy: syncPrivacy,
+      syncThumbnails: !syncPrivacy,
     );
   }
 
-  Future<void> _pushHomeWidget({
+  Future<bool> _pushHomeWidget({
     required WidgetPreferences prefs,
     required bool privacy,
     required bool syncPrivacy,
     bool notifyAfterPayload = false,
+    bool syncThumbnails = true,
   }) async {
     final mediaServer = ProductPhotoStage.validatedServerConfig(
       _repo.serverConfig,
@@ -271,18 +274,25 @@ class AppViewModel extends ChangeNotifier {
       poolMode: prefs.poolMode,
     );
     final payloadJson = jsonEncode(payload);
-    final generation = ++_widgetSyncGeneration;
-    await NativeBridgeService.instance.syncHomeWidgets(
+    final generation = syncThumbnails
+        ? ++_widgetSyncGeneration
+        : _widgetSyncGeneration;
+    final synced = await NativeBridgeService.instance.syncHomeWidgets(
       payloadJson: payloadJson,
       theme: prefs.theme,
       privacy: privacy,
       syncPrivacy: syncPrivacy,
     );
     if (notifyAfterPayload && !_disposed) notifyListeners();
-    if (_disposed || generation != _widgetSyncGeneration) return;
+    if (!syncThumbnails ||
+        !synced ||
+        _disposed ||
+        generation != _widgetSyncGeneration) {
+      return synced;
+    }
     if (_widgetThumbSyncInFlight) {
       _widgetThumbResyncQueued = true;
-      return;
+      return synced;
     }
     _widgetThumbSyncInFlight = true;
     try {
@@ -290,14 +300,14 @@ class AppViewModel extends ChangeNotifier {
       if (_disposed ||
           generation != _widgetSyncGeneration ||
           nativeState.thumbsDir.isEmpty) {
-        return;
+        return synced;
       }
       final changed = await WidgetSyncService.instance.syncThumbnails(
         thumbsDir: nativeState.thumbsDir,
         desired: imageSources,
         mediaServer: mediaServer,
       );
-      if (_disposed || generation != _widgetSyncGeneration) return;
+      if (_disposed || generation != _widgetSyncGeneration) return synced;
       if (changed) {
         await NativeBridgeService.instance.syncHomeWidgets(
           payloadJson: payloadJson,
@@ -313,17 +323,89 @@ class AppViewModel extends ChangeNotifier {
         _syncHomeWidget();
       }
     }
+    return synced;
   }
 
-  Future<void> updateWidgetPreferences(
+  /// Reads the authoritative Android widget state and aligns local preference
+  /// cache without writing back to the home widget or touching [_privacyMode].
+  Future<NativeWidgetState> readNativeWidgetState() async {
+    final opEpoch = ++_widgetPrivacyOpEpoch;
+    final state = await NativeBridgeService.instance.getWidgetState();
+    if (!_disposed &&
+        opEpoch == _widgetPrivacyOpEpoch &&
+        state.privacyAuthoritative) {
+      final current = _repo.widgetPreferences;
+      if (current.defaultPrivacy != state.privacy) {
+        try {
+          await _repo.saveWidgetPreferences(
+            current.copyWith(defaultPrivacy: state.privacy),
+          );
+        } catch (_) {}
+      }
+    }
+    return state;
+  }
+
+  /// Aligns cached widget privacy after a live native desktop toggle without
+  /// rewriting the desktop store or altering the home page's [_privacyMode].
+  Future<void> syncCachedWidgetPrivacyFromNative(bool privacy) async {
+    final opEpoch = ++_widgetPrivacyOpEpoch;
+    final current = _repo.widgetPreferences;
+    if (current.defaultPrivacy == privacy) return;
+    try {
+      await _repo.saveWidgetPreferences(
+        current.copyWith(defaultPrivacy: privacy),
+      );
+    } catch (_) {}
+    if (!_disposed && opEpoch == _widgetPrivacyOpEpoch) {
+      _safeNotifyListeners();
+    }
+  }
+
+  /// Persists an explicit desktop widget privacy toggle and confirms native write.
+  Future<bool> setWidgetPrivacy(bool privacy) {
+    return updateWidgetPreferences(
+      _repo.widgetPreferences.copyWith(defaultPrivacy: privacy),
+      syncPrivacy: true,
+    );
+  }
+
+  Future<bool> updateWidgetPreferences(
     WidgetPreferences prefs, {
     bool syncPrivacy = false,
   }) async {
-    await _repo.saveWidgetPreferences(prefs);
-    await _pushHomeWidget(
-      prefs: prefs,
-      privacy: prefs.defaultPrivacy,
-      syncPrivacy: syncPrivacy,
+    if (syncPrivacy) {
+      final opEpoch = ++_widgetPrivacyOpEpoch;
+      final ok = await _pushHomeWidget(
+        prefs: prefs,
+        privacy: prefs.defaultPrivacy,
+        syncPrivacy: true,
+        syncThumbnails: false,
+      );
+      if (!ok) return false;
+      if (!_disposed && opEpoch == _widgetPrivacyOpEpoch) {
+        // Merge only privacy into the latest preferences so concurrent theme
+        // or carousel pool edits made while awaiting native sync are preserved.
+        final merged = _repo.widgetPreferences.copyWith(
+          defaultPrivacy: prefs.defaultPrivacy,
+        );
+        try {
+          await _repo.saveWidgetPreferences(merged);
+        } catch (_) {
+          // Android DuwuWidgetStore is authoritative once native write succeeds.
+        }
+        _safeNotifyListeners();
+      }
+      return true;
+    }
+    final merged = prefs.copyWith(
+      defaultPrivacy: _repo.widgetPreferences.defaultPrivacy,
+    );
+    await _repo.saveWidgetPreferences(merged);
+    return _pushHomeWidget(
+      prefs: merged,
+      privacy: merged.defaultPrivacy,
+      syncPrivacy: false,
       notifyAfterPayload: true,
     );
   }
@@ -464,6 +546,7 @@ class AppViewModel extends ChangeNotifier {
 
   void togglePrivacy() {
     _privacyMode = !_privacyMode;
+    _widgetPrivacyOpEpoch++;
     _syncHomeWidget(syncPrivacy: true);
     notifyListeners();
   }

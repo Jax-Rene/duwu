@@ -61,6 +61,50 @@ void main() {
       expect(formatMoney(-1234.50, privacy: true), '¥ ••••');
       expect(formatMoney(double.nan, privacy: true), '¥ ••••');
     });
+
+    test('rounds decimal half-up ties symmetrically across 0/1/2 places', () {
+      expect(formatMoney(1288.55, decimals: 1), '¥1,288.6');
+      expect(formatMoney(-1288.55, decimals: 1), '-¥1,288.6');
+      expect(formatMoney(999.95, decimals: 1), '¥1,000.0');
+      expect(formatMoney(-999.95, decimals: 1), '-¥1,000.0');
+      expect(formatMoney(1.005), '¥1.01');
+      expect(formatMoney(-1.005), '-¥1.01');
+      expect(formatMoney(2.675), '¥2.68');
+      expect(formatMoney(-2.675), '-¥2.68');
+      expect(formatMoney(2628.55), '¥2,628.55');
+      expect(formatMoney(-2628.55), '-¥2,628.55');
+      expect(formatMoney(0.5, decimals: 0), '¥1');
+      expect(formatMoney(-0.5, decimals: 0), '-¥1');
+      expect(formatMoney(0.05, decimals: 1), '¥0.1');
+      expect(formatMoney(-0.05, decimals: 1), '-¥0.1');
+      expect(formatMoney(0.005), '¥0.01');
+      expect(formatMoney(-0.005), '-¥0.01');
+      expect(formatMoney(0.995), '¥1');
+      expect(formatMoney(0.995, decimals: 2), '¥1.00');
+    });
+
+    test('does not over-round values immediately below decimal ties', () {
+      expect(formatMoney(1288.5499999999997, decimals: 1), '¥1,288.5');
+      expect(formatMoney(-1288.5499999999997, decimals: 1), '-¥1,288.5');
+      expect(formatMoney(1.0049999999999997), '¥1');
+      expect(formatMoney(1.0049999999999997, decimals: 2), '¥1.00');
+      expect(formatMoney(2.6749999999999994), '¥2.67');
+      expect(formatMoney(999.9499999999999, decimals: 1), '¥999.9');
+      expect(formatMoney(-0.04, decimals: 1), '¥0.0');
+      expect(formatMoney(-0.4, decimals: 0), '¥0');
+    });
+
+    test('handles large signed values, scientific notation, and subnormals', () {
+      expect(formatMoney(2147483648.55), '¥2,147,483,648.55');
+      expect(formatMoney(-2147483648.55), '-¥2,147,483,648.55');
+      expect(formatMoney(2147483648.55, decimals: 1), '¥2,147,483,648.6');
+      expect(formatMoney(1e12 + 0.55), '¥1,000,000,000,000.55');
+      expect(formatMoney(-(1e12 + 0.55), decimals: 1), '-¥1,000,000,000,000.6');
+      expect(formatMoney(1e21), '¥1,000,000,000,000,000,000,000');
+      expect(formatMoney(-1e21), '-¥1,000,000,000,000,000,000,000');
+      expect(formatMoney(double.minPositive), '¥0');
+      expect(formatMoney(-double.minPositive, decimals: 1), '¥0.0');
+    });
   });
 
   group('formatPriceInput', () {

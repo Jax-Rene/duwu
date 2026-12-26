@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -21,23 +23,30 @@ class ItemsPage extends StatefulWidget {
     required this.vm,
     this.searchTrigger,
     this.onOpenSettings,
+    this.isActiveTab = true,
   });
 
   final AppViewModel vm;
   final ValueListenable<int>? searchTrigger;
   final VoidCallback? onOpenSettings;
+  final bool isActiveTab;
 
   @override
   State<ItemsPage> createState() => _ItemsPageState();
 }
 
-class _ItemsPageState extends State<ItemsPage> {
+class _ItemsPageState extends State<ItemsPage> with WidgetsBindingObserver {
   bool _searching = false;
   final _searchCtrl = TextEditingController();
+  final _searchFocus = FocusNode();
+  bool _pendingKeyboardShow = false;
+  bool _cycleFocusForKeyboard = false;
+  int _focusRequestEpoch = 0;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     widget.searchTrigger?.addListener(_onSearchTriggered);
   }
 
@@ -48,16 +57,129 @@ class _ItemsPageState extends State<ItemsPage> {
       oldWidget.searchTrigger?.removeListener(_onSearchTriggered);
       widget.searchTrigger?.addListener(_onSearchTriggered);
     }
+    if (oldWidget.isActiveTab && !widget.isActiveTab) {
+      _cancelPendingSearchFocus();
+      if (_searchFocus.hasFocus) {
+        _searchFocus.unfocus();
+      }
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _pendingKeyboardShow) {
+      _scheduleSearchKeyboardActivation(_focusRequestEpoch);
+    }
+  }
+
+  bool get _canFocusSearch {
+    if (!mounted || !_searching || !widget.isActiveTab) return false;
+    if (ShortcutNavigationGuard.hasActiveBlocker) return false;
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) return false;
+    return true;
+  }
+
+  void _cancelPendingSearchFocus() {
+    _pendingKeyboardShow = false;
+    _cycleFocusForKeyboard = false;
+    _focusRequestEpoch++;
+  }
+
+  void _openSearchFromUserTap() {
+    if (_searchCtrl.text != widget.vm.searchQuery) {
+      _searchCtrl.text = widget.vm.searchQuery;
+    }
+    final epoch = ++_focusRequestEpoch;
+    _pendingKeyboardShow = true;
+    _cycleFocusForKeyboard = _searchFocus.hasFocus;
+    if (!_searching) {
+      setState(() => _searching = true);
+    }
+    _scheduleSearchKeyboardActivation(epoch);
   }
 
   void _onSearchTriggered() {
-    if (!mounted) return;
-    setState(() => _searching = true);
+    if (!mounted || !widget.isActiveTab) return;
+    if (ShortcutNavigationGuard.hasActiveBlocker) return;
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) return;
+
+    // Preserve any existing search query when reopening from a widget shortcut.
+    if (_searchCtrl.text != widget.vm.searchQuery) {
+      _searchCtrl.text = widget.vm.searchQuery;
+    }
+
+    final wasAlreadyFocused = _searchFocus.hasFocus;
+    final epoch = ++_focusRequestEpoch;
+    _pendingKeyboardShow = true;
+    _cycleFocusForKeyboard = wasAlreadyFocused;
+
+    if (!_searching) {
+      setState(() => _searching = true);
+    } else if (wasAlreadyFocused) {
+      // Drop any stale pre-background input connection so Android 13 reopens IME.
+      _searchFocus.unfocus();
+      _cycleFocusForKeyboard = false;
+    }
+
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    final isResumed =
+        lifecycle == null || lifecycle == AppLifecycleState.resumed;
+    if (isResumed) {
+      _scheduleSearchKeyboardActivation(epoch);
+    }
+  }
+
+  void _scheduleSearchKeyboardActivation(int epoch) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _activateSearchKeyboard(epoch);
+    });
+    WidgetsBinding.instance.scheduleFrame();
+  }
+
+  void _activateSearchKeyboard(int epoch) {
+    if (epoch != _focusRequestEpoch) return;
+    if (!_canFocusSearch) {
+      _cancelPendingSearchFocus();
+      return;
+    }
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    if (lifecycle != null && lifecycle != AppLifecycleState.resumed) {
+      // Keep pending until Android 13 transitions back to resumed with focus.
+      return;
+    }
+    if (_cycleFocusForKeyboard && _searchFocus.hasFocus) {
+      _cycleFocusForKeyboard = false;
+      _searchFocus.unfocus();
+      _scheduleSearchKeyboardActivation(epoch);
+      return;
+    }
+    _pendingKeyboardShow = false;
+    _cycleFocusForKeyboard = false;
+    if (!_searchCtrl.selection.isValid) {
+      _searchCtrl.selection = TextSelection.collapsed(
+        offset: _searchCtrl.text.length,
+      );
+    }
+    _searchFocus.requestFocus();
+    unawaited(_showSoftKeyboard());
+  }
+
+  Future<void> _showSoftKeyboard() async {
+    try {
+      await SystemChannels.textInput.invokeMethod<void>('TextInput.show');
+    } catch (_) {
+      // Ignore if platform text input is unavailable in this environment.
+    }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     widget.searchTrigger?.removeListener(_onSearchTriggered);
+    _cancelPendingSearchFocus();
+    _searchFocus.dispose();
     _searchCtrl.dispose();
     super.dispose();
   }
@@ -654,6 +776,8 @@ class _ItemsPageState extends State<ItemsPage> {
       subtitle = '试试换个名称、品牌或房间关键词，或清空搜索查看全部物品';
       actionLabel = '清空搜索';
       onAction = () {
+        _cancelPendingSearchFocus();
+        _searchFocus.unfocus();
         _searchCtrl.clear();
         vm.setSearchQuery('');
         setState(() => _searching = false);
@@ -778,7 +902,7 @@ class _ItemsPageState extends State<ItemsPage> {
         IconButton(
           icon: Icon(Icons.search_rounded, size: 21, color: c.inkSecondary),
           visualDensity: VisualDensity.compact,
-          onPressed: () => setState(() => _searching = true),
+          onPressed: _openSearchFromUserTap,
           tooltip: '搜索',
         ),
         IconButton(
@@ -831,7 +955,7 @@ class _ItemsPageState extends State<ItemsPage> {
                 Expanded(
                   child: TextField(
                     controller: _searchCtrl,
-                    autofocus: true,
+                    focusNode: _searchFocus,
                     style: TextStyle(fontSize: 13.5, color: c.ink),
                     decoration: InputDecoration(
                       hintText: '搜名称、品牌、房间、渠道、序列号或备注',
@@ -848,6 +972,8 @@ class _ItemsPageState extends State<ItemsPage> {
         ),
         TextButton(
           onPressed: () {
+            _cancelPendingSearchFocus();
+            _searchFocus.unfocus();
             _searchCtrl.clear();
             vm.setSearchQuery('');
             setState(() => _searching = false);
@@ -889,6 +1015,9 @@ class _ItemsPageState extends State<ItemsPage> {
   void _openDetail(String itemId) {
     Navigator.of(context).push(
       CupertinoPageRoute(
+        settings: const RouteSettings(
+          name: ShortcutNavigationGuard.itemDetailRouteName,
+        ),
         builder: (_) => ItemDetailPage(vm: widget.vm, itemId: itemId),
       ),
     );

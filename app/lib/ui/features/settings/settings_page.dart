@@ -64,6 +64,11 @@ class _SettingsPageState extends State<SettingsPage> {
   bool _cleaningUploads = false;
   bool _clearingLocal = false;
   String _currentVersion = kFallbackAppVersion;
+  late String _savedUrlSnapshot;
+  late String _savedTokenSnapshot;
+  bool _routePopped = false;
+  bool _watchedRoutePop = false;
+  VoidCallback? _unregisterShortcutBlocker;
 
   static const _kClearConfirmPhrase = '清空';
 
@@ -81,6 +86,11 @@ class _SettingsPageState extends State<SettingsPage> {
         : widget.vm.serverConfig.baseUrl;
     _urlCtrl = TextEditingController(text: initialUrl);
     _tokenCtrl = TextEditingController(text: widget.vm.serverConfig.apiToken);
+    _savedUrlSnapshot = initialUrl;
+    _savedTokenSnapshot = widget.vm.serverConfig.apiToken;
+    _unregisterShortcutBlocker = ShortcutNavigationGuard.registerBlocker(
+      _hasActiveDraftOrWork,
+    );
     if (widget.vm.serverConfig.isConfigured) {
       _tokenBelongsToOrigin = canonicalServerKey(
         widget.vm.serverConfig.baseUrl,
@@ -150,7 +160,37 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_watchedRoutePop) {
+      final route = ModalRoute.of(context);
+      if (route != null) {
+        ShortcutNavigationGuard.markPoppableRoute(route);
+        _watchedRoutePop = true;
+        route.popped.whenComplete(() => _routePopped = true);
+      }
+    }
+  }
+
+  bool _hasActiveDraftOrWork() {
+    if (!mounted || _routePopped) return false;
+    return _testing ||
+        _savingAi ||
+        _checkingUpdate ||
+        _exportingBackup ||
+        _importingBackup ||
+        _cleaningUploads ||
+        _clearingLocal ||
+        _pastingServerConfig ||
+        _pastingGeminiKey ||
+        _geminiKeyCtrl.text.trim().isNotEmpty ||
+        _urlCtrl.text != _savedUrlSnapshot ||
+        _tokenCtrl.text != _savedTokenSnapshot;
+  }
+
+  @override
   void dispose() {
+    _unregisterShortcutBlocker?.call();
     _urlCtrl.removeListener(_onUrlChanged);
     _tokenCtrl.removeListener(_onTokenChanged);
     _urlCtrl.dispose();
@@ -455,6 +495,8 @@ class _SettingsPageState extends State<SettingsPage> {
         try {
           _urlCtrl.text = widget.vm.serverConfig.normalizedBaseUrl;
           _tokenBelongsToOrigin = widget.vm.serverConfig.canonicalKey;
+          _savedUrlSnapshot = _urlCtrl.text;
+          _savedTokenSnapshot = _tokenCtrl.text;
         } finally {
           _updatingFields = false;
         }
@@ -511,6 +553,8 @@ class _SettingsPageState extends State<SettingsPage> {
       try {
         _urlCtrl.text = widget.vm.serverConfig.normalizedBaseUrl;
         _tokenBelongsToOrigin = widget.vm.serverConfig.canonicalKey;
+        _savedUrlSnapshot = _urlCtrl.text;
+        _savedTokenSnapshot = _tokenCtrl.text;
       } finally {
         _updatingFields = false;
       }
@@ -1924,6 +1968,10 @@ class _SettingsPageState extends State<SettingsPage> {
                       onTap: () {
                         Navigator.of(context).push(
                           CupertinoPageRoute(
+                            settings: const RouteSettings(
+                              name:
+                                  ShortcutNavigationGuard.widgetStudioRouteName,
+                            ),
                             builder: (_) => WidgetStudioPage(vm: vm),
                           ),
                         );

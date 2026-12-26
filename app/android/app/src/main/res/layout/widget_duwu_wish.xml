@@ -6,15 +6,15 @@
     android:background="@drawable/widget_bg_light"
     android:gravity="center_vertical"
     android:orientation="horizontal"
-    android:paddingLeft="16dp"
-    android:paddingTop="14dp"
-    android:paddingRight="16dp"
-    android:paddingBottom="14dp">
+    android:paddingLeft="14dp"
+    android:paddingTop="12dp"
+    android:paddingRight="14dp"
+    android:paddingBottom="12dp">
 
     <ImageView
         android:id="@+id/widget_wish_image"
-        android:layout_width="64dp"
-        android:layout_height="64dp"
+        android:layout_width="60dp"
+        android:layout_height="60dp"
         android:contentDescription="心愿图"
         android:scaleType="centerInside"
         android:src="@drawable/ic_duwu_wish_placeholder" />
@@ -22,7 +22,7 @@
     <LinearLayout
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:layout_marginLeft="14dp"
+        android:layout_marginLeft="12dp"
         android:layout_weight="1"
         android:orientation="vertical">
 
@@ -38,6 +38,7 @@
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:ellipsize="end"
+                android:includeFontPadding="false"
                 android:maxLines="1"
                 android:text="暂无冷静中心愿"
                 android:textColor="#1B1A17"
@@ -61,12 +62,15 @@
             </FrameLayout>
         </LinearLayout>
 
+        <!-- Autosize price and daily-rate line so amounts and units stay intact at large font scales. -->
         <TextView
             android:id="@+id/widget_wish_sub"
+            style="@style/WidgetDuwuAutosizeWishSub"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
+            android:layout_marginTop="3dp"
             android:ellipsize="end"
+            android:gravity="center_vertical|left"
+            android:includeFontPadding="false"
             android:maxLines="1"
             android:text="克制冲动 · 打开心愿单"
             android:textColor="#969087"
@@ -76,7 +80,7 @@
             android:id="@+id/widget_wish_progress_row"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
+            android:layout_marginTop="8dp"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
@@ -103,9 +107,12 @@
 
             <TextView
                 android:id="@+id/widget_wish_status"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginLeft="10dp"
+                style="@style/WidgetDuwuAutosizeWishStatus"
+                android:layout_marginLeft="6dp"
+                android:ellipsize="end"
+                android:gravity="center_vertical|right"
+                android:includeFontPadding="false"
+                android:maxLines="1"
                 android:text="剩 0 天"
                 android:textColor="#6B655D"
                 android:textSize="12sp"

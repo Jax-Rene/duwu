@@ -533,21 +533,33 @@ Future<void> showAddWishSheet(
   WishItem? initialWish,
   String? initialLinkText,
   String? initialNotice,
-}) {
-  return showModalBottomSheet<void>(
-    context: context,
-    isScrollControlled: true,
-    backgroundColor: context.g.surface,
-    shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
-    ),
-    builder: (_) => _AddWishSheetBody(
-      vm: vm,
-      initialWish: initialWish,
-      initialLinkText: initialLinkText,
-      initialNotice: initialNotice,
-    ),
+}) async {
+  ShortcutNavigationGuard.bumpSavedItemNoticeEpoch();
+  ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
+  var sheetActive = true;
+  final unregisterBlocker = ShortcutNavigationGuard.registerBlocker(
+    () => sheetActive && context.mounted,
   );
+  try {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: context.g.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+      ),
+      builder: (_) => _AddWishSheetBody(
+        vm: vm,
+        initialWish: initialWish,
+        initialLinkText: initialLinkText,
+        initialNotice: initialNotice,
+        onDispose: unregisterBlocker,
+      ),
+    );
+  } finally {
+    sheetActive = false;
+    unregisterBlocker();
+  }
 }
 
 class _AddWishSheetBody extends StatefulWidget {
@@ -556,12 +568,14 @@ class _AddWishSheetBody extends StatefulWidget {
     this.initialWish,
     this.initialLinkText,
     this.initialNotice,
+    this.onDispose,
   });
 
   final AppViewModel vm;
   final WishItem? initialWish;
   final String? initialLinkText;
   final String? initialNotice;
+  final VoidCallback? onDispose;
 
   @override
   State<_AddWishSheetBody> createState() => _AddWishSheetBodyState();
@@ -620,6 +634,7 @@ class _AddWishSheetBodyState extends State<_AddWishSheetBody> {
 
   @override
   void dispose() {
+    widget.onDispose?.call();
     _linkCtrl.dispose();
     _nameCtrl.dispose();
     _priceCtrl.dispose();

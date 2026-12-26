@@ -123,6 +123,8 @@ class NativeWidgetState {
     this.theme = 'auto',
     this.privacy = false,
     this.canPin = false,
+    this.privacyAuthoritative = false,
+    this.available = false,
   });
 
   final String thumbsDir;
@@ -130,12 +132,25 @@ class NativeWidgetState {
   final bool privacy;
   final bool canPin;
 
+  /// True only when Android returned an explicit boolean `privacy` value.
+  final bool privacyAuthoritative;
+
+  /// True when the native widget bridge returned a valid state map.
+  final bool available;
+
+  /// Authoritative privacy value from Android, or `null` when unavailable.
+  bool? get knownPrivacy => privacyAuthoritative ? privacy : null;
+
   factory NativeWidgetState.fromMap(Map<dynamic, dynamic> map) {
+    final rawPrivacy = map['privacy'];
+    final hasPrivacy = rawPrivacy is bool;
     return NativeWidgetState(
       thumbsDir: map['thumbsDir'] as String? ?? '',
       theme: map['theme'] as String? ?? 'auto',
-      privacy: map['privacy'] as bool? ?? false,
+      privacy: hasPrivacy ? rawPrivacy : false,
       canPin: map['canPin'] as bool? ?? false,
+      privacyAuthoritative: hasPrivacy,
+      available: true,
     );
   }
 }
@@ -169,21 +184,34 @@ class NativeBridgeService {
   static const _channel = MethodChannel(channelName);
 
   final _shareController = StreamController<IncomingSharePayload>.broadcast();
-  bool _initialized = false;
+  final _widgetPrivacyController = StreamController<bool>.broadcast();
 
   Stream<IncomingSharePayload> get onShareReceived => _shareController.stream;
+  Stream<bool> get onWidgetPrivacyChanged => _widgetPrivacyController.stream;
+
+  bool get _isAndroid =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
+  /// Whether the current platform supports Android home widget synchronization.
+  bool get supportsHomeWidgets => _isAndroid;
 
   void init() {
-    if (_initialized) return;
-    _initialized = true;
-    _channel.setMethodCallHandler((call) async {
-      if (call.method == 'onShareReceived' && call.arguments is Map) {
-        final payload = IncomingSharePayload.fromMap(call.arguments as Map);
-        if (payload.type.isNotEmpty) {
-          _shareController.add(payload);
-        }
+    _channel.setMethodCallHandler(_handleIncomingCall);
+  }
+
+  Future<dynamic> _handleIncomingCall(MethodCall call) async {
+    if (call.method == 'onShareReceived' && call.arguments is Map) {
+      final payload = IncomingSharePayload.fromMap(call.arguments as Map);
+      if (payload.type.isNotEmpty) {
+        _shareController.add(payload);
       }
-    });
+    } else if (call.method == 'onWidgetStateChanged' &&
+        call.arguments is Map) {
+      final rawPrivacy = (call.arguments as Map)['privacy'];
+      if (rawPrivacy is bool) {
+        _widgetPrivacyController.add(rawPrivacy);
+      }
+    }
   }
 
   Future<IncomingSharePayload?> consumeInitialShare() async {
@@ -234,7 +262,7 @@ class NativeBridgeService {
   }
 
   Future<NativeWidgetState> getWidgetState() async {
-    if (!Platform.isAndroid) return const NativeWidgetState();
+    if (!_isAndroid) return const NativeWidgetState();
     try {
       final res = await _channel.invokeMethod<dynamic>('getWidgetState');
       if (res is Map) {
@@ -244,21 +272,24 @@ class NativeBridgeService {
     return const NativeWidgetState();
   }
 
-  Future<void> syncHomeWidgets({
+  Future<bool> syncHomeWidgets({
     required String payloadJson,
     required String theme,
     required bool privacy,
     bool syncPrivacy = false,
   }) async {
-    if (!Platform.isAndroid) return;
+    if (!_isAndroid) return false;
     try {
-      await _channel.invokeMethod<void>('syncHomeWidgets', {
+      final res = await _channel.invokeMethod<dynamic>('syncHomeWidgets', {
         'payloadJson': payloadJson,
         'theme': theme,
         'privacy': privacy,
         'syncPrivacy': syncPrivacy,
       });
-    } catch (_) {}
+      return res == true;
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<bool> requestPinWidget(String kind) async {

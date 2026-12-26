@@ -1922,3 +1922,71 @@ class _LiquidGlassActionPillState extends State<_LiquidGlassActionPill> {
     );
   }
 }
+
+/// Coordinates launcher shortcuts and incoming shares with active in-memory
+/// editing, confirmation, import, and saving flows so drafts are never lost
+/// while read-only detail and widget studio routes remain safely navigable.
+class ShortcutNavigationGuard {
+  ShortcutNavigationGuard._();
+
+  static const String widgetStudioRouteName = '/duwu/widget-studio';
+  static const String itemDetailRouteName = '/duwu/item-detail';
+
+  static final Set<bool Function()> _blockers = <bool Function()>{};
+  static final Expando<bool> _shortcutPoppableRoutes = Expando<bool>(
+    'shortcutPoppableRoute',
+  );
+  static int _savedItemNoticeEpoch = 0;
+
+  /// Registers a predicate that returns true while an active editor, draft, or
+  /// in-flight write must be protected; returns a disposer to unregister it.
+  static VoidCallback registerBlocker(bool Function() isBlocking) {
+    _blockers.add(isBlocking);
+    return () => _blockers.remove(isBlocking);
+  }
+
+  /// True if any mounted editor, draft, or saving flow anywhere on the stack
+  /// currently protects user state from shortcut-driven route resets.
+  static bool get hasActiveBlocker {
+    for (final check in List<bool Function()>.of(_blockers)) {
+      if (check()) return true;
+    }
+    return false;
+  }
+
+  /// Marks a read-only route (such as ItemDetailPage) as safe to pop on
+  /// incoming shortcuts even when pushed without an explicit route name.
+  static void markPoppableRoute(Route<dynamic>? route) {
+    if (route != null && !route.isFirst) {
+      _shortcutPoppableRoutes[route] = true;
+    }
+  }
+
+  /// Returns true when [route] can be popped back to HomeShell provided no
+  /// active blocker is alive underneath.
+  static bool isPoppableRoute(Route<dynamic>? route) {
+    if (route == null || route.isFirst) return true;
+    if (route is PopupRoute) return false;
+    final name = route.settings.name;
+    if (name == widgetStudioRouteName || name == itemDetailRouteName) {
+      return true;
+    }
+    return _shortcutPoppableRoutes[route] == true;
+  }
+
+  /// Peeks the top present route on [navigator] without popping any route.
+  static Route<dynamic>? peekTopRoute(NavigatorState navigator) {
+    Route<dynamic>? top;
+    navigator.popUntil((route) {
+      top = route;
+      return true;
+    });
+    return top;
+  }
+
+  /// Monotonic token guarding filtered-out saved-item snackbar actions.
+  static int get savedItemNoticeEpoch => _savedItemNoticeEpoch;
+
+  /// Invalidates any pending saved-item snackbar action on navigation or edits.
+  static int bumpSavedItemNoticeEpoch() => ++_savedItemNoticeEpoch;
+}

@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Context
+import android.content.SharedPreferences
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
@@ -17,15 +18,19 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Shader
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.text.NumberFormat
+import java.lang.ref.WeakReference
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.util.Calendar
-import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.roundToInt
 
 data class WidgetPalette(
     val cardBgRes: Int,
@@ -71,6 +76,7 @@ object DuwuWidgetStore {
     private const val KEY_PAYLOAD = "payload_json"
     private const val KEY_THEME = "widget_theme"
     private const val KEY_PRIVACY = "widget_privacy"
+    private const val KEY_PRIVACY_COMMIT_NONCE = "widget_privacy_commit_nonce"
     private const val KEY_ITEM_IDX = "widget_item_index"
     private const val KEY_WISH_IDX = "widget_wish_index"
     private const val REQ_MIDNIGHT = 7199
@@ -80,6 +86,31 @@ object DuwuWidgetStore {
     const val ACTION_NEXT_WISH = "com.duwu.duwu_app.WIDGET_NEXT_WISH"
     const val ACTION_MIDNIGHT_REFRESH = "com.duwu.duwu_app.WIDGET_MIDNIGHT_REFRESH"
 
+    // Single process-wide sequential executor so Activity and BroadcastReceiver
+    // state reads, writes, and widget refreshes run off the main thread in arrival order.
+    private val widgetExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "duwu-widget-io").apply { isDaemon = true }
+    }
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+    private val privacyListenerRef = AtomicReference<WeakReference<(Boolean) -> Unit>?>(null)
+
+    @Volatile
+    private var privacyPersistenceUnconfirmed: Boolean = false
+
+    @Volatile
+    private var effectivePrivacyOverride: Boolean? = null
+
+    fun enqueue(task: () -> Unit): Boolean = try {
+        widgetExecutor.execute(task)
+        true
+    } catch (_: Exception) {
+        false
+    }
+
+    fun postToMainThread(task: () -> Unit) {
+        mainHandler.post(task)
+    }
+
     fun thumbsDir(context: Context): File =
         File(context.filesDir, "widget_thumbs").apply { mkdirs() }
 
@@ -87,19 +118,145 @@ object DuwuWidgetStore {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getString(KEY_THEME, "auto") ?: "auto"
 
-    fun isPrivacyMasked(context: Context): Boolean =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    fun isPrivacyMasked(context: Context): Boolean {
+        effectivePrivacyOverride?.let { return it }
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getBoolean(KEY_PRIVACY, false)
-
-    fun setPrivacyMasked(context: Context, masked: Boolean) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putBoolean(KEY_PRIVACY, masked)
-            .apply()
     }
 
-    fun togglePrivacy(context: Context) {
-        setPrivacyMasked(context, !isPrivacyMasked(context))
+    @Volatile
+    private var refreshPending = false
+
+    private fun commitPrivacyState(
+        context: Context,
+        masked: Boolean,
+        pending: SharedPreferences.Editor? = null,
+    ): Boolean = try {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val editor = pending ?: prefs.edit()
+        if (pending == null || privacyPersistenceUnconfirmed) {
+            // A failed commit can still change the in-memory map. Force an actual
+            // change on rollback/retry, even when 'masked' is already in that map.
+            val revision = prefs.getLong(KEY_PRIVACY_COMMIT_NONCE, 0L)
+            editor.putLong(KEY_PRIVACY_COMMIT_NONCE, revision + 1L)
+        }
+        editor.putBoolean(KEY_PRIVACY, masked).commit()
+    } catch (_: Exception) {
+        false
+    }
+
+    // This runs on the same serial queue as widget toggles. Retry a failed
+    // rollback before trusting the in-memory preferences again.
+    private fun resolveConfirmedPrivacy(context: Context): Boolean? {
+        val previous = effectivePrivacyOverride
+        if (privacyPersistenceUnconfirmed && previous != null &&
+            !commitPrivacyState(context, previous)
+        ) return null
+        val current = try {
+            isPrivacyMasked(context)
+        } catch (_: Exception) {
+            privacyPersistenceUnconfirmed = true
+            return null
+        }
+        if (privacyPersistenceUnconfirmed) {
+            effectivePrivacyOverride = null
+            privacyPersistenceUnconfirmed = false
+            refreshPending = true
+        }
+        return current
+    }
+
+    fun readWidgetState(context: Context): Map<String, Any> {
+        val confirmedPrivacy = resolveConfirmedPrivacy(context)
+        if (confirmedPrivacy != null && refreshPending) {
+            runCatching { refreshAllWidgets(context) }
+        }
+        val state = LinkedHashMap<String, Any>(4)
+        state["thumbsDir"] = runCatching { thumbsDir(context).absolutePath }.getOrDefault("")
+        state["theme"] = runCatching { getTheme(context) }.getOrDefault("auto")
+        state["canPin"] = runCatching { canPinWidgets(context) }.getOrDefault(false)
+        // Omit privacy when disk persistence or desktop refresh is still unconfirmed
+        // so Flutter keeps thumbnail sync working without misreporting privacy state.
+        if (confirmedPrivacy != null && !refreshPending) {
+            state["privacy"] = confirmedPrivacy
+        }
+        return state
+    }
+
+    fun registerPrivacyChangedListener(listener: (Boolean) -> Unit) {
+        privacyListenerRef.set(WeakReference(listener))
+    }
+
+    fun unregisterPrivacyChangedListener(listener: (Boolean) -> Unit) {
+        while (true) {
+            val current = privacyListenerRef.get() ?: return
+            val referent = current.get()
+            // Never clear a newer Activity's listener; only clear our own or a GC'd ref.
+            if (referent !== listener && referent != null) return
+            if (privacyListenerRef.compareAndSet(current, null)) return
+        }
+    }
+
+    fun notifyPrivacyChanged(masked: Boolean) {
+        val current = privacyListenerRef.get() ?: return
+        val listener = current.get()
+        if (listener == null) {
+            privacyListenerRef.compareAndSet(current, null)
+            return
+        }
+        runCatching { listener.invoke(masked) }
+    }
+
+    private fun recoverPrivacyAfterCommitFailure(context: Context, previousMasked: Boolean?) {
+        if (previousMasked == null) {
+            privacyPersistenceUnconfirmed = true
+            return
+        }
+        // Best-effort rollback so SharedPreferences' mutated in-memory map does not
+        // retain the failed value and get flushed to disk by a later unrelated apply().
+        val rolledBack = commitPrivacyState(context, previousMasked)
+        if (rolledBack) {
+            effectivePrivacyOverride = null
+            privacyPersistenceUnconfirmed = false
+        } else {
+            effectivePrivacyOverride = previousMasked
+            privacyPersistenceUnconfirmed = true
+        }
+    }
+
+    private fun persistPrivacyMasked(
+        context: Context,
+        previous: Boolean,
+        target: Boolean,
+        editor: SharedPreferences.Editor,
+    ): Boolean {
+        // Hold the previous visible state while commit() is in flight so concurrent
+        // widget updates never drop an active mask or imply privacy before disk confirms.
+        effectivePrivacyOverride = previous
+        if (commitPrivacyState(context, target, editor)) {
+            effectivePrivacyOverride = null
+            privacyPersistenceUnconfirmed = false
+            return true
+        }
+        recoverPrivacyAfterCommitFailure(context, previous)
+        return false
+    }
+
+    /** Toggles and confirms privacy persistence; returns the new state or null on failure. */
+    fun togglePrivacy(context: Context): Boolean? {
+        val previous = try {
+            isPrivacyMasked(context)
+        } catch (_: Exception) {
+            recoverPrivacyAfterCommitFailure(context, null)
+            return null
+        }
+        val next = !previous
+        val editor = try {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+        } catch (_: Exception) {
+            return null
+        }
+        return if (persistPrivacyMasked(context, previous, next, editor)) next else null
     }
 
     fun getItemIndex(context: Context): Int =
@@ -109,10 +266,11 @@ object DuwuWidgetStore {
     fun stepItemIndex(context: Context, count: Int) {
         if (count <= 0) return
         val next = (getItemIndex(context) + 1) % count
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val editor = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putInt(KEY_ITEM_IDX, next)
-            .apply()
+        effectivePrivacyOverride?.let { editor.putBoolean(KEY_PRIVACY, it) }
+        editor.apply()
     }
 
     fun getWishIndex(context: Context): Int =
@@ -122,10 +280,11 @@ object DuwuWidgetStore {
     fun stepWishIndex(context: Context, count: Int) {
         if (count <= 0) return
         val next = (getWishIndex(context) + 1) % count
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val editor = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putInt(KEY_WISH_IDX, next)
-            .apply()
+        effectivePrivacyOverride?.let { editor.putBoolean(KEY_PRIVACY, it) }
+        editor.apply()
     }
 
     fun saveSyncPayload(
@@ -134,17 +293,27 @@ object DuwuWidgetStore {
         theme: String?,
         privacy: Boolean?,
         syncPrivacy: Boolean,
-    ) {
+    ): Boolean {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val editor = prefs.edit().putString(KEY_PAYLOAD, payloadJson)
-        if (!theme.isNullOrBlank()) {
-            editor.putString(KEY_THEME, theme)
+        if (!theme.isNullOrBlank()) editor.putString(KEY_THEME, theme)
+        if (syncPrivacy) {
+            if (privacy == null) return false
+            val previous = try {
+                isPrivacyMasked(context)
+            } catch (_: Exception) {
+                recoverPrivacyAfterCommitFailure(context, null)
+                return false
+            }
+            if (!persistPrivacyMasked(context, previous, privacy, editor)) return false
+        } else {
+            // Ordinary refreshes must leave the widget's privacy preference alone;
+            // keep an unconfirmed rollback override intact in memory without confirming it.
+            effectivePrivacyOverride?.let { editor.putBoolean(KEY_PRIVACY, it) }
+            editor.apply()
         }
-        if (syncPrivacy && privacy != null) {
-            editor.putBoolean(KEY_PRIVACY, privacy)
-        }
-        editor.apply()
-        scheduleMidnightRefresh(context)
+        runCatching { scheduleMidnightRefresh(context) }
+        return true
     }
 
     fun resolvePalette(context: Context): WidgetPalette {
@@ -291,13 +460,32 @@ object DuwuWidgetStore {
         return max(1, diff)
     }
 
-    fun formatMoneyInt(amount: Double): String {
-        val fmt = NumberFormat.getIntegerInstance(Locale.US)
-        return "¥${fmt.format(amount.roundToInt())}"
-    }
+    fun formatMoney(amount: Double): String = formatDecimal(amount, decimals = null)
 
-    fun formatDaily(amount: Double): String {
-        return String.format(Locale.US, "¥%.1f", max(0.0, amount))
+    fun formatDaily(amount: Double): String = formatDecimal(amount, decimals = 1)
+
+    // Matches Dart formatMoney: ROUND_HALF_UP on the shortest decimal form
+    // (BigDecimal.valueOf uses Double.toString), comma grouping, symmetric sign,
+    // non-finite fallback to zero, and omitting .00 only in default mode.
+    private fun formatDecimal(amount: Double, decimals: Int?): String {
+        val safe = if (amount.isFinite()) amount else 0.0
+        val places = (decimals ?: 2).coerceIn(0, 20)
+        val rounded = BigDecimal.valueOf(safe).setScale(places, RoundingMode.HALF_UP)
+        val neg = rounded.signum() < 0
+        val plain = rounded.abs().toPlainString()
+        val dotIdx = plain.indexOf('.')
+        val intPart = if (dotIdx >= 0) plain.substring(0, dotIdx) else plain
+        val fracPart = if (dotIdx >= 0) plain.substring(dotIdx + 1) else ""
+
+        val grouped = StringBuilder(intPart.length + intPart.length / 3)
+        for (i in intPart.indices) {
+            val rev = intPart.length - i
+            grouped.append(intPart[i])
+            if (rev > 1 && rev % 3 == 1) grouped.append(',')
+        }
+        val showDec = fracPart.isNotEmpty() && (decimals != null || fracPart != "00")
+        val decPart = if (showDec) ".$fracPart" else ""
+        return "${if (neg) "-" else ""}¥$grouped$decPart"
     }
 
     fun loadRoundedThumbnail(
@@ -379,6 +567,7 @@ object DuwuWidgetStore {
     }
 
     fun refreshAllWidgets(context: Context) {
+        refreshPending = true
         val manager = AppWidgetManager.getInstance(context)
         val dailyIds = manager.getAppWidgetIds(ComponentName(context, DuwuWidgetProvider::class.java))
         for (id in dailyIds) {
@@ -392,6 +581,7 @@ object DuwuWidgetStore {
         for (id in wishIds) {
             DuwuWishWidgetProvider.updateSingle(context, manager, id)
         }
+        refreshPending = false
     }
 
     fun canPinWidgets(context: Context): Boolean {

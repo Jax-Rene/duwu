@@ -20,6 +20,8 @@ import '../spaces/spaces_page.dart';
 import '../stats/stats_page.dart';
 import '../wish/wish_page.dart';
 
+enum _ShortcutBlockReason { none, activeWork, unmanagedRoute }
+
 class HomeShell extends StatefulWidget {
   const HomeShell({super.key, required this.vm});
 
@@ -33,6 +35,8 @@ class _HomeShellState extends State<HomeShell> {
   int _index = 0;
   bool _dialOpen = false;
   bool _readingWishClipboard = false;
+  bool _pickingItemPhoto = false;
+  int _shortcutNavEpoch = 0;
   final _updateService = UpdateService();
   final _searchTrigger = ValueNotifier<int>(0);
   final _shareGate = IncomingShareGate();
@@ -70,76 +74,153 @@ class _HomeShellState extends State<HomeShell> {
     }
   }
 
+  bool get _hasProtectedWork =>
+      _pickingItemPhoto ||
+      _readingWishClipboard ||
+      ShortcutNavigationGuard.hasActiveBlocker;
+
+  ({Route<dynamic>? topRoute, _ShortcutBlockReason reason})
+  _inspectNavigationGuard(NavigatorState navigator) {
+    final topRoute = ShortcutNavigationGuard.peekTopRoute(navigator);
+    final reason = _hasProtectedWork
+        ? _ShortcutBlockReason.activeWork
+        : ShortcutNavigationGuard.isPoppableRoute(topRoute)
+        ? _ShortcutBlockReason.none
+        : _ShortcutBlockReason.unmanagedRoute;
+    return (topRoute: topRoute, reason: reason);
+  }
+
+  void _showProtectedFlowNotice(
+    Route<dynamic>? topRoute, {
+    required _ShortcutBlockReason reason,
+    required String payloadType,
+  }) {
+    // Avoid burying a snackbar behind a modal bottom sheet or dialog scrim.
+    if (!mounted || topRoute is PopupRoute) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (messenger == null) return;
+    final message = switch (reason) {
+      _ShortcutBlockReason.activeWork => '当前有未完成的编辑，请先保存或返回后再切换',
+      _ShortcutBlockReason.unmanagedRoute =>
+        (payloadType == 'text' || payloadType == 'image')
+            ? '请先返回首页，再继续处理分享内容'
+            : '请先返回首页，再使用桌面快捷入口',
+      _ShortcutBlockReason.none => '',
+    };
+    if (message.isEmpty) return;
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          behavior: SnackBarBehavior.floating,
+          margin: EdgeInsets.fromLTRB(
+            16,
+            0,
+            16,
+            MediaQuery.paddingOf(context).bottom + 24,
+          ),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+  }
+
+  void _prepareRootNavigation(
+    NavigatorState navigator,
+    Route<dynamic>? topRoute,
+  ) {
+    _shortcutNavEpoch++;
+    ShortcutNavigationGuard.bumpSavedItemNoticeEpoch();
+    ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
+    if (topRoute != null && !topRoute.isFirst) {
+      navigator.popUntil((route) => route.isFirst);
+    }
+  }
+
   void _handleSharePayload(IncomingSharePayload payload) {
     if (!mounted) return;
-    if (const {
-      'quick_add',
-      'search',
-      'wish',
-      'home',
-      'item',
-    }.contains(payload.type)) {
-      Navigator.of(context).popUntil((route) => route.isFirst);
-    }
-    if (payload.type == 'quick_add') {
-      setState(() {
-        _index = 0;
-        _dialOpen = false;
-      });
-      showAddItemSheet(context, widget.vm);
-      return;
-    }
-    if (payload.type == 'search') {
-      setState(() => _index = 0);
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _searchTrigger.value++;
-      });
-      return;
-    }
-    if (payload.type == 'wish') {
-      setState(() => _index = 3);
-      return;
-    }
-    if (payload.type == 'home') {
-      setState(() => _index = 0);
-      return;
-    }
-    if (payload.type == 'item' && payload.text.trim().isNotEmpty) {
-      final item = widget.vm.findItemById(payload.text.trim());
-      if (item != null && !item.hidden) {
-        setState(() => _index = 0);
-        Navigator.of(context).push(
-          CupertinoPageRoute(
-            builder: (_) => ItemDetailPage(vm: widget.vm, itemId: item.id),
-          ),
-        );
-      }
-      return;
-    }
-    if (payload.type == 'text' && payload.text.trim().isNotEmpty) {
-      _showSharedTextActionSheet(payload.text.trim());
-      return;
-    }
-    if (payload.type == 'image_error') {
+    final type = payload.type;
+    if (type == 'image_error') {
       _showShareErrorNotice(payload.text);
       return;
     }
-    if (payload.type == 'image') {
-      final path = payload.path.trim();
-      if (path.isEmpty) {
-        _showShareErrorNotice(payload.text);
+
+    // Reject invalid or stale widget targets before changing routes or focus.
+    final text = payload.text.trim();
+    File? image;
+    switch (type) {
+      case 'item':
+        if (text.isEmpty || widget.vm.findItemById(text)?.hidden != false) {
+          return;
+        }
+      case 'image':
+        final path = payload.path.trim();
+        if (path.isEmpty || !File(path).existsSync()) {
+          _showShareErrorNotice(kDefaultShareImageErrorMessage);
+          return;
+        }
+        image = File(path);
+      case 'text':
+        if (text.isEmpty) return;
+      case 'home':
+      case 'quick_add':
+      case 'search':
+      case 'wish':
+        break;
+      default:
         return;
-      }
-      final file = File(path);
-      if (!file.existsSync()) {
-        _showShareErrorNotice(kDefaultShareImageErrorMessage);
-        return;
-      }
+    }
+
+    final navigator = Navigator.of(context);
+    final guard = _inspectNavigationGuard(navigator);
+    if (guard.reason != _ShortcutBlockReason.none) {
+      _showProtectedFlowNotice(
+        guard.topRoute,
+        reason: guard.reason,
+        payloadType: type,
+      );
+      return;
+    }
+    _prepareRootNavigation(navigator, guard.topRoute);
+    final targetIndex = switch (type) {
+      'wish' => 3,
+      'text' => _index,
+      _ => 0,
+    };
+    if (_index != targetIndex || _dialOpen) {
       setState(() {
-        _index = 0;
+        _index = targetIndex;
         _dialOpen = false;
       });
-      showAddItemSheet(context, widget.vm, initialPhotoFile: file);
+    }
+
+    switch (type) {
+      case 'item':
+        navigator.push(
+          CupertinoPageRoute(
+            settings: const RouteSettings(
+              name: ShortcutNavigationGuard.itemDetailRouteName,
+            ),
+            builder: (_) => ItemDetailPage(vm: widget.vm, itemId: text),
+          ),
+        );
+      case 'quick_add':
+      case 'image':
+        showAddItemSheet(context, widget.vm, initialPhotoFile: image);
+      case 'text':
+        _showSharedTextActionSheet(text);
+      case 'search':
+        final navEpoch = _shortcutNavEpoch;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || navEpoch != _shortcutNavEpoch || _index != 0) return;
+          final postGuard = _inspectNavigationGuard(Navigator.of(context));
+          if (postGuard.reason != _ShortcutBlockReason.none ||
+              postGuard.topRoute?.isFirst == false) {
+            return;
+          }
+          _searchTrigger.value++;
+        });
+        WidgetsBinding.instance.scheduleFrame();
     }
   }
 
@@ -249,12 +330,20 @@ class _HomeShellState extends State<HomeShell> {
     );
   }
 
+  bool _canPresentSilentUpdate() {
+    if (_dialOpen || _hasProtectedWork) return false;
+    // HomeShell is the root of the app navigator. A pushed page, dialog or
+    // sheet makes it non-current even when that route has no active editor.
+    final route = ModalRoute.of(context);
+    return route != null && route.isFirst && route.isCurrent;
+  }
+
   Future<void> _silentCheckUpdate() async {
     final update = await _updateService.checkForUpdate(
       configuredServerUrl: widget.vm.serverConfig.baseUrl,
       allowInsecureLanHttp: widget.vm.serverConfig.allowInsecureLanHttp,
     );
-    if (update != null && mounted) {
+    if (update != null && mounted && _canPresentSilentUpdate()) {
       await showAppUpdateSheet(
         context,
         info: update,
@@ -270,20 +359,38 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   void _toggleDial() {
+    if (!_dialOpen) {
+      _shortcutNavEpoch++;
+      ShortcutNavigationGuard.bumpSavedItemNoticeEpoch();
+      ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
+    }
     setState(() {
       _dialOpen = !_dialOpen;
     });
   }
 
   Future<void> _pickAndAddItem(ImageSource source) async {
-    final picker = ImagePicker();
-    final xfile = await picker.pickImage(
-      source: source,
-      maxWidth: 1600,
-      imageQuality: 88,
-    );
-    if (xfile == null || !mounted) return;
-    showAddItemSheet(context, widget.vm, initialPhotoFile: File(xfile.path));
+    if (_pickingItemPhoto) return;
+    _pickingItemPhoto = true;
+    try {
+      final picker = ImagePicker();
+      final xfile = await picker.pickImage(
+        source: source,
+        maxWidth: 1600,
+        imageQuality: 88,
+      );
+      if (xfile == null || !mounted) return;
+      final topRoute = ShortcutNavigationGuard.peekTopRoute(
+        Navigator.of(context),
+      );
+      if (ShortcutNavigationGuard.hasActiveBlocker ||
+          (topRoute != null && !topRoute.isFirst)) {
+        return;
+      }
+      showAddItemSheet(context, widget.vm, initialPhotoFile: File(xfile.path));
+    } finally {
+      _pickingItemPhoto = false;
+    }
   }
 
   Future<void> _pasteLinkForWish() async {
@@ -305,6 +412,13 @@ class _HomeShellState extends State<HomeShell> {
       _readingWishClipboard = false;
     }
     if (!mounted) return;
+    final topRoute = ShortcutNavigationGuard.peekTopRoute(
+      Navigator.of(context),
+    );
+    if (ShortcutNavigationGuard.hasActiveBlocker ||
+        (topRoute != null && !topRoute.isFirst)) {
+      return;
+    }
     // Prefill only; parsing happens strictly after explicit confirmation in sheet.
     showAddWishSheet(
       context,
@@ -369,7 +483,11 @@ class _HomeShellState extends State<HomeShell> {
     final bottomPad = MediaQuery.paddingOf(context).bottom;
     final dockBottom = bottomPad + 12.0;
     final pages = [
-      ItemsPage(vm: widget.vm, searchTrigger: _searchTrigger),
+      ItemsPage(
+        vm: widget.vm,
+        searchTrigger: _searchTrigger,
+        isActiveTab: _index == 0,
+      ),
       SpacesPage(vm: widget.vm),
       StatsPage(vm: widget.vm),
       WishPage(vm: widget.vm),
@@ -468,6 +586,9 @@ class _HomeShellState extends State<HomeShell> {
         behavior: HitTestBehavior.opaque,
         onTap: () {
           if (_index != idx || _dialOpen) {
+            _shortcutNavEpoch++;
+            ShortcutNavigationGuard.bumpSavedItemNoticeEpoch();
+            ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
             HapticFeedback.selectionClick();
             setState(() {
               _index = idx;

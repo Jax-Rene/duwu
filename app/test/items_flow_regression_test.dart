@@ -588,6 +588,298 @@ const List<int> _kTinyPngBytes = <int>[
 ];
 
 void main() {
+  group('Launcher shortcuts', () {
+    Future<_FakeAppViewModel> openShell(WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      tester.view.physicalSize = const Size(390, 850);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final vm = _FakeAppViewModel();
+      await tester.pumpWidget(_wrapLocalizedApp(HomeShell(vm: vm)));
+      await tester.pumpAndSettle();
+      // Let both mocked update responses finish cancelling their streams.
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(seconds: 1));
+      return vm;
+    }
+
+    Future<void> launch(
+      WidgetTester tester,
+      String action, {
+      String id = '',
+    }) async {
+      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+        'com.duwu.app/native',
+        const StandardMethodCodec().encodeMethodCall(
+          MethodCall('onShareReceived', {'type': action, 'text': id}),
+        ),
+        (_) {},
+      );
+      await tester.pumpAndSettle();
+    }
+
+    final name = find.byWidgetPredicate(
+      (w) => w is TextField && w.decoration?.hintText == '输入物品名称（必填）',
+    );
+    final search = find.byWidgetPredicate(
+      (w) =>
+          w is TextField && w.decoration?.hintText?.startsWith('搜名称') == true,
+    );
+
+    testWidgets('a second shortcut never discards an item draft', (
+      tester,
+    ) async {
+      final vm = await openShell(tester);
+      await launch(tester, 'quick_add');
+      await tester.enterText(name, 'CameraDraft');
+      final original = tester.widget<TextField>(name).controller;
+      for (final action in ['search', 'quick_add', 'wish', 'home', 'item']) {
+        await launch(tester, action);
+        expect(name, findsOneWidget, reason: action);
+        expect(tester.widget<TextField>(name).controller, same(original));
+        expect(original!.text, 'CameraDraft');
+        expect(vm.savedItems, isEmpty);
+        expect(tester.takeException(), isNull);
+      }
+    });
+
+    testWidgets(
+      'saving outside search results offers a route to the saved item',
+      (tester) async {
+        final vm = await openShell(tester);
+        await launch(tester, 'search');
+        await tester.enterText(search, 'Lens');
+        await tester.pumpAndSettle();
+        await launch(tester, 'quick_add');
+        await tester.enterText(name, 'CameraTest');
+        await tester.tap(find.text('保存').last);
+        await tester.pumpAndSettle();
+        expect(vm.savedItems.single.name, 'CameraTest');
+        expect(vm.searchQuery, 'Lens');
+        expect(vm.filteredItems, isEmpty);
+        expect(find.textContaining('已保存'), findsOneWidget);
+        await tester.tap(find.text('查看'));
+        await tester.pumpAndSettle();
+        expect(find.byType(ItemDetailPage), findsOneWidget);
+        expect(find.text('CameraTest'), findsWidgets);
+        await tester.tap(find.byIcon(Icons.arrow_back_ios_new_rounded));
+        await tester.pumpAndSettle();
+        expect(find.byType(ItemDetailPage), findsNothing);
+        expect(search, findsOneWidget);
+        await tester.pumpAndSettle();
+        expect(vm.searchQuery, 'Lens');
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets('an item hidden after the widget was drawn stays hidden', (
+      tester,
+    ) async {
+      final vm = await openShell(tester);
+      vm.upsertLocalItem(
+        const AssetItem(
+          id: 'widget-item',
+          name: 'Private collection',
+          brand: '',
+          category: '数码',
+          price: 50,
+          purchaseDate: '2026-01-01',
+          status: ItemStatus.active,
+          room: '书房',
+          container: '桌面',
+          hidden: true,
+        ),
+      );
+      await tester.pumpAndSettle();
+      await launch(tester, 'item', id: 'widget-item');
+      expect(find.byType(ItemDetailPage), findsNothing);
+      expect(find.text('Private collection'), findsNothing);
+      expect(tester.takeException(), isNull);
+      vm.upsertLocalItem(vm.rawAllItems.single.copyWith(hidden: false));
+      await tester.pumpAndSettle();
+      await launch(tester, 'item', id: 'widget-item');
+      expect(find.byType(ItemDetailPage), findsOneWidget);
+      expect(find.text('Private collection'), findsWidgets);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a second shortcut keeps a pending wishlist edit', (
+      tester,
+    ) async {
+      await openShell(tester);
+      await launch(tester, 'wish');
+      await tester.tap(find.byType(LiquidGlassAddButton));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('手动记一个心愿'));
+      await tester.pumpAndSettle();
+      final field = find.byWidgetPredicate(
+        (w) => w is TextField && w.decoration?.hintText == '心仪物品名称',
+      );
+      await tester.enterText(field, 'Film camera');
+      await launch(tester, 'quick_add');
+      expect(field, findsOneWidget);
+      expect(tester.widget<TextField>(field).controller?.text, 'Film camera');
+      expect(name, findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('launching search closes the quick action menu', (
+      tester,
+    ) async {
+      await openShell(tester);
+      await tester.tap(find.byType(LiquidGlassAddButton));
+      await tester.pumpAndSettle();
+      expect(find.text('拍照添加'), findsOneWidget);
+      await launch(tester, 'search');
+      expect(search, findsOneWidget);
+      expect(find.text('拍照添加'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+      'relaunching search while open restores focus and TextInput.show across lifecycle transitions',
+      (tester) async {
+        addTearDown(
+          () => tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.resumed,
+          ),
+        );
+        int textInputShowCount() => tester.testTextInput.log
+            .where((call) => call.method == 'TextInput.show')
+            .length;
+
+        final vm = await openShell(tester);
+        await launch(tester, 'search');
+        expect(search, findsOneWidget);
+        await tester.enterText(search, 'Lens');
+        await tester.pumpAndSettle();
+        expect(tester.widget<TextField>(search).focusNode?.hasFocus, isTrue);
+
+        // Hot-relaunch while already open and resumed.
+        final showsBeforeResumedRelaunch = textInputShowCount();
+        await launch(tester, 'search');
+        expect(search, findsOneWidget);
+        expect(vm.searchQuery, 'Lens');
+        expect(tester.widget<TextField>(search).controller?.text, 'Lens');
+        expect(tester.widget<TextField>(search).focusNode?.hasFocus, isTrue);
+        expect(textInputShowCount(), greaterThan(showsBeforeResumedRelaunch));
+        expect(tester.testTextInput.isVisible, isTrue);
+
+        // Hot-relaunch while inactive defers IME until resumed.
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        await tester.pump();
+        final showsWhileInactive = textInputShowCount();
+        await launch(tester, 'search');
+        expect(search, findsOneWidget);
+        expect(tester.widget<TextField>(search).focusNode?.hasFocus, isFalse);
+        expect(textInputShowCount(), showsWhileInactive);
+
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pumpAndSettle();
+        expect(search, findsOneWidget);
+        expect(vm.searchQuery, 'Lens');
+        expect(tester.widget<TextField>(search).controller?.text, 'Lens');
+        expect(tester.widget<TextField>(search).focusNode?.hasFocus, isTrue);
+        expect(textInputShowCount(), greaterThan(showsWhileInactive));
+        expect(tester.testTextInput.isVisible, isTrue);
+
+        // Hot-relaunch while paused restores focus and IME upon resume.
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await tester.pump();
+        final showsWhilePaused = textInputShowCount();
+        await launch(tester, 'search');
+        expect(textInputShowCount(), showsWhilePaused);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pumpAndSettle();
+        expect(search, findsOneWidget);
+        expect(vm.searchQuery, 'Lens');
+        expect(tester.widget<TextField>(search).controller?.text, 'Lens');
+        expect(tester.widget<TextField>(search).focusNode?.hasFocus, isTrue);
+        expect(textInputShowCount(), greaterThan(showsWhilePaused));
+        expect(tester.testTextInput.isVisible, isTrue);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'unknown top route shows neutral guidance without popping while active blocker keeps editing notice and read-only detail closes safely',
+      (tester) async {
+        final vm = await openShell(tester);
+        vm.upsertLocalItem(
+          const AssetItem(
+            id: 'detail-item',
+            name: 'Desk Lamp',
+            brand: '',
+            category: '家居',
+            price: 199,
+            purchaseDate: '2026-01-01',
+            status: ItemStatus.active,
+            room: '书房',
+            container: '桌面',
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Non-allowlisted top route stays open with neutral guidance.
+        final nav = Navigator.of(tester.element(find.byType(HomeShell)));
+        nav.push(
+          MaterialPageRoute<void>(
+            builder: (_) => const Scaffold(body: Center(child: Text('未知二级页'))),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('未知二级页'), findsOneWidget);
+
+        await launch(tester, 'quick_add');
+        expect(find.text('未知二级页'), findsOneWidget);
+        expect(name, findsNothing);
+        expect(find.text('请先返回首页，再使用桌面快捷入口'), findsOneWidget);
+        expect(find.textContaining('未完成的编辑'), findsNothing);
+
+        // Registered draft/work blocker preserves the existing editing message.
+        final unregister = ShortcutNavigationGuard.registerBlocker(() => true);
+        addTearDown(unregister);
+        await launch(tester, 'quick_add');
+        expect(find.text('未知二级页'), findsOneWidget);
+        expect(name, findsNothing);
+        expect(find.text('当前有未完成的编辑，请先保存或返回后再切换'), findsOneWidget);
+        expect(find.text('请先返回首页，再使用桌面快捷入口'), findsNothing);
+        unregister();
+
+        nav.pop();
+        await tester.pumpAndSettle();
+        expect(find.text('未知二级页'), findsNothing);
+
+        // Read-only detail page without blockers closes safely on shortcut.
+        await launch(tester, 'item', id: 'detail-item');
+        expect(find.byType(ItemDetailPage), findsOneWidget);
+        expect(find.text('Desk Lamp'), findsWidgets);
+
+        await launch(tester, 'search');
+        expect(find.byType(ItemDetailPage), findsNothing);
+        expect(search, findsOneWidget);
+        expect(tester.widget<TextField>(search).focusNode?.hasFocus, isTrue);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  });
+
   testWidgets(
     'ItemsPage shows direct 手动添加 button only in true empty all-items view and differentiates category/search empty states',
     (tester) async {

@@ -53,7 +53,7 @@ class DuwuWishWidgetProvider : AppWidgetProvider() {
             if (wishes.isEmpty()) {
                 views.setTextViewText(R.id.widget_wish_name, "心愿单已清空")
                 val subText = if (data.resistedCount > 0) {
-                    val savedTxt = if (masked) "¥ ••••" else DuwuWidgetStore.formatMoneyInt(data.savedAmount)
+                    val savedTxt = if (masked) "¥ ••••" else DuwuWidgetStore.formatMoney(data.savedAmount)
                     "已克制 ${data.resistedCount} 次 · 省下 $savedTxt"
                 } else {
                     "冷静期提醒 · 点此打开心愿单"
@@ -74,7 +74,7 @@ class DuwuWishWidgetProvider : AppWidgetProvider() {
                 val subText = if (masked) {
                     "¥ •••• · 约 ¥ ••/天"
                 } else {
-                    "${DuwuWidgetStore.formatMoneyInt(wish.price)} · 约 ${DuwuWidgetStore.formatDaily(wish.price / 365.0)}/天"
+                    "${DuwuWidgetStore.formatMoney(wish.price)} · 约 ${DuwuWidgetStore.formatDaily(wish.price / 365.0)}/天"
                 }
 
                 views.setTextViewText(R.id.widget_wish_name, wish.name)
