@@ -1,0 +1,7 @@
+{
+  "requireReleaseTagForPaths": ["app/"],
+  "tagPattern": "v*",
+  "requireGithubRelease": true,
+  "shipCommand": "./scripts/ship.sh",
+  "verifyWorkflow": true
+}
