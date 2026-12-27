@@ -14,10 +14,18 @@
       --ink3: #8C867C;
       --line: rgba(27,26,23,.10);
       --sage: #3D6B59;
+      --sage-soft: rgba(61,107,89,.12);
       --ochre: #A96F2D;
+      --ochre-soft: rgba(169,111,45,.13);
       --crimson: #A83E3B;
       --action-bg: #1B1A17;
       --action-fg: #FAF8F4;
+      --backdrop: rgba(27,26,23,.38);
+      --shadow-card: 0 1px 2px rgba(27,26,23,.04);
+      --shadow-card-hover: 0 6px 18px rgba(27,26,23,.08);
+      --shadow-pop: 0 18px 44px rgba(27,26,23,.16);
+      --hidden-border: rgba(169,111,45,.42);
+      --hidden-bg: rgba(169,111,45,.06);
       --radius: 16px;
     }
     @media (prefers-color-scheme: dark) {
@@ -30,13 +38,22 @@
         --ink3: #7A756D;
         --line: rgba(242,239,233,.11);
         --sage: #72B397;
+        --sage-soft: rgba(114,179,151,.16);
         --ochre: #DFAA62;
+        --ochre-soft: rgba(223,170,98,.16);
         --crimson: #E07572;
         --action-bg: #F2EFE9;
         --action-fg: #141412;
+        --backdrop: rgba(0,0,0,.58);
+        --shadow-card: 0 1px 3px rgba(0,0,0,.28);
+        --shadow-card-hover: 0 8px 22px rgba(0,0,0,.44);
+        --shadow-pop: 0 20px 48px rgba(0,0,0,.60);
+        --hidden-border: rgba(223,170,98,.42);
+        --hidden-bg: rgba(223,170,98,.08);
       }
     }
     * { box-sizing: border-box; }
+    html, body { overflow-x: clip; }
     body {
       margin: 0;
       font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", "Segoe UI", sans-serif;
@@ -44,66 +61,292 @@
       color: var(--ink);
       -webkit-font-smoothing: antialiased;
     }
-    .wrap { max-width: 1120px; margin: 0 auto; padding: 28px 20px 64px; }
-    header {
-      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-      gap: 12px; padding-bottom: 18px; border-bottom: 1px solid var(--line);
+    .wrap {
+      width: 100%;
+      max-width: 1480px;
+      margin: 0 auto;
+      padding: 20px 14px 56px;
     }
-    .brand h1 { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -0.02em; }
+    @media (min-width: 600px) {
+      .wrap { padding: 24px 20px 64px; }
+    }
+    @media (min-width: 1000px) {
+      .wrap { padding: 28px 28px 64px; }
+    }
+    header.app-header {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 12px; padding-bottom: 16px; border-bottom: 1px solid var(--line);
+    }
+    .brand { min-width: 0; flex: 1 1 auto; order: 1; }
+    .brand h1 { margin: 0; font-size: 21px; font-weight: 600; letter-spacing: -0.02em; }
     .brand p { margin: 4px 0 0; font-size: 12.5px; color: var(--ink3); }
-    .tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+    .header-actions {
+      display: flex; gap: 8px; align-items: center; flex-shrink: 0; order: 2;
+    }
+    .tabs {
+      display: flex; gap: 6px; flex-wrap: wrap; flex-basis: 100%; order: 3;
+    }
+    @media (min-width: 960px) {
+      .brand { flex: 0 1 auto; margin-right: auto; }
+      .tabs { flex-basis: auto; order: 2; }
+      .header-actions { order: 3; }
+    }
+    @media (max-width: 420px) {
+      .brand h1 { font-size: 18px; }
+      .header-actions { gap: 6px; }
+      .header-actions .btn { padding: 7px 10px; font-size: 12.5px; }
+    }
     .tab {
       border: 1px solid var(--line); background: transparent; color: var(--ink2);
-      padding: 7px 14px; border-radius: 999px; font-size: 13px; cursor: pointer;
+      padding: 7px 14px; min-height: 36px; border-radius: 999px; font-size: 13px; cursor: pointer;
     }
     .tab.active { background: var(--action-bg); color: var(--action-fg); border-color: transparent; }
     .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
       border: 1px solid var(--line); background: var(--surface); color: var(--ink);
-      padding: 8px 14px; border-radius: 10px; font-size: 13px; cursor: pointer;
+      padding: 8px 13px; min-height: 38px; border-radius: 10px; font-size: 13px; cursor: pointer;
+      white-space: nowrap;
     }
+    .btn.btn-sm { padding: 6px 11px; min-height: 34px; font-size: 12.5px; }
     .btn.primary { background: var(--action-bg); color: var(--action-fg); border-color: transparent; }
     .btn.danger { color: var(--crimson); }
     .btn:disabled { opacity: .5; cursor: not-allowed; }
+    .btn .ico { width: 15px; height: 15px; flex-shrink: 0; }
+    button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+      outline: 2px solid var(--sage);
+      outline-offset: 2px;
+    }
+    @media (pointer: coarse) {
+      .btn, .tab { min-height: 44px; }
+      .btn.btn-sm { min-height: 40px; }
+      input, select { min-height: 42px; }
+    }
     .card {
       background: var(--surface); border: 1px solid var(--line);
       border-radius: var(--radius); padding: 18px;
     }
     .stats-grid {
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-      gap: 12px; margin: 20px 0;
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 12px; margin: 18px 0;
     }
+    .stats-grid > .card { min-width: 0; }
+    .stat-unit { font-size: .58em; color: var(--ink3); font-weight: 400; }
     .stat-label { font-size: 12px; color: var(--ink3); }
-    .stat-val { font-size: 24px; font-weight: 600; margin-top: 6px; font-variant-numeric: tabular-nums; }
+    .stat-val { font-size: 22px; font-weight: 600; margin-top: 6px; font-variant-numeric: tabular-nums; }
+    @media (min-width: 600px) {
+      .stat-val { font-size: 24px; }
+    }
     .sage { color: var(--sage); }
     .ochre { color: var(--ochre); }
-    .toolbar { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; align-items: center; }
+    .items-toolbar-card {
+      padding: 12px 14px;
+      margin-bottom: 14px;
+    }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 10px; margin: 0; align-items: center; }
+    .toolbar input { flex: 1 1 200px; min-width: 0; }
+    .toolbar select { max-width: 100%; min-width: 0; }
     input, select, textarea {
       background: var(--subtle); border: 1px solid transparent; color: var(--ink);
       border-radius: 10px; padding: 9px 12px; font-size: 13.5px; outline: none;
     }
     input:focus, select:focus, textarea:focus { border-color: var(--ink3); }
+    .hidden-strip {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+      gap: 10px; margin-bottom: 12px; padding: 10px 14px;
+      background: var(--surface); border: 1px dashed var(--hidden-border);
+      border-radius: 12px; font-size: 12.5px; color: var(--ink2);
+    }
+    .hidden-strip-text { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+    .table-card { padding: 6px 14px 14px; }
+    .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
     table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
     th, td { text-align: left; padding: 11px 10px; border-bottom: 1px solid var(--line); vertical-align: middle; }
     th { font-size: 12px; color: var(--ink3); font-weight: 500; }
+    tr.is-hidden-row { background: var(--hidden-bg); }
     .thumb {
       width: 40px; height: 40px; border-radius: 10px; object-fit: contain;
-      background: var(--subtle); border: 1px solid var(--line);
+      background: var(--subtle); border: 1px solid var(--line); flex-shrink: 0;
     }
     .item-cell { display: flex; align-items: center; gap: 10px; }
     .sub { font-size: 12px; color: var(--ink3); margin-top: 2px; }
     .pill {
-      display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11.5px;
-      background: var(--subtle); color: var(--ink2);
+      display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px;
+      font-size: 11px; line-height: 1.4; background: var(--subtle); color: var(--ink2);
+      white-space: nowrap;
     }
-    .pill.idle { color: var(--ochre); }
-    .pill.retired { color: var(--ink3); }
-    .pill.sage { color: var(--sage); }
+    .pill.idle { background: var(--ochre-soft); color: var(--ochre); }
+    .pill.retired { background: var(--subtle); color: var(--ink3); }
+    .pill.sage { background: var(--sage-soft); color: var(--sage); }
+    .pill.hidden-badge { background: var(--ochre-soft); color: var(--ochre); font-weight: 500; }
     .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+    /* Responsive masonry cards: 2 small phones, 3 midsize, 4 at 600-999px (incl. iPad), 5/6 wider */
+    .masonry-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      column-gap: 10px;
+      row-gap: 0;
+      grid-auto-rows: 4px;
+      align-items: start;
+      width: 100%;
+    }
+    @media (min-width: 500px) {
+      .masonry-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 12px; }
+    }
+    @media (min-width: 600px) {
+      .masonry-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); column-gap: 12px; }
+    }
+    @media (min-width: 1000px) {
+      .masonry-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); column-gap: 14px; }
+    }
+    @media (min-width: 1200px) {
+      .masonry-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); column-gap: 14px; }
+    }
+    .item-card {
+      appearance: none; -webkit-appearance: none;
+      display: flex; flex-direction: column; width: 100%; min-width: 0;
+      padding: 0; margin: 0; text-align: left; font: inherit; color: inherit;
+      background: var(--surface); border: 1px solid var(--line); border-radius: 16px;
+      box-shadow: var(--shadow-card); overflow: hidden; cursor: pointer;
+      align-self: start; transition: border-color .16s ease, box-shadow .16s ease, transform .14s ease;
+    }
+    .item-card:hover { border-color: rgba(61,107,89,.35); box-shadow: var(--shadow-card-hover); }
+    .item-card:active { transform: scale(.99); }
+    .item-card.is-hidden-item { border: 1px dashed var(--hidden-border); }
+    .card-thumb-stage {
+      display: flex; align-items: center; justify-content: center;
+      width: 100%; background: var(--subtle); border-bottom: 1px solid var(--line);
+      overflow: hidden;
+    }
+    .card-thumb-stage.is-fallback { height: 96px; color: var(--ink2); flex-direction: column; gap: 6px; font-size: 12px; }
+    .card-category { max-width: 90%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    .stat-val, .card-daily { font-variant-numeric: tabular-nums; }
+    .stat-val { white-space: nowrap; }
+    .item-card .card-metrics { min-width: 0; }
+    .card-daily, .card-days { max-width: 100%; }
+    .item-card .card-title { overflow-wrap: anywhere; }
+    .card-thumb-stage.has-image, .card-thumb-stage.is-loading { aspect-ratio: 1/1; }
+    .card-thumb-stage.has-image .card-thumb-img { height: 100%; object-fit: contain; }
+    .card-thumb-stage.has-image { min-height: 92px; max-height: 224px; padding: 6px; }
+    .card-thumb-fallback-ico { width: 22px; height: 22px; opacity: .55; }
+    .card-thumb-img {
+      display: block; width: 100%; height: auto; max-height: 210px;
+      object-fit: contain; border-radius: 10px;
+    }
+    .card-body {
+      display: flex; flex-direction: column; gap: 6px; padding: 11px 11px 10px; width: 100%; min-width: 0;
+    }
+    .card-title {
+      display: block; font-size: 13.5px; font-weight: 600; line-height: 1.35;
+      color: var(--ink); word-break: break-word;
+    }
+    .card-badges { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+    .card-meta {
+      display: block; font-size: 11.5px; line-height: 1.4; color: var(--ink2);
+      word-break: break-word;
+    }
+    .card-metrics {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline;
+      gap: 3px 8px; padding-top: 7px; margin-top: 2px; border-top: 1px solid var(--line);
+      font-variant-numeric: tabular-nums;
+    }
+    .card-daily { font-size: 12.5px; font-weight: 600; color: var(--sage); white-space: nowrap; }
+    .card-days { font-size: 11.5px; color: var(--ink3); white-space: nowrap; }
+    .masonry-grid .masonry-empty { grid-row: span 28 !important; }
+    .masonry-empty {
+      grid-column: 1 / -1; grid-row-end: auto !important;
+      text-align: center; color: var(--ink3); padding: 36px 16px;
+    }
+
+    /* Accessible top-right settings popover/dialog */
+    .popover-bg {
+      position: fixed; inset: 0; background: var(--backdrop); display: none;
+      justify-content: flex-end; align-items: flex-start;
+      padding: 64px 16px 20px; z-index: 60;
+    }
+    @media (min-width: 600px) {
+      .popover-bg { padding: 72px 24px 24px; }
+    }
+    @media (max-height: 480px) {
+      .popover-bg { padding: 12px; }
+    }
+    .popover-bg.open { display: flex; }
+    .settings-panel {
+      width: min(340px, 100%); max-height: 100%; overflow-y: auto; overscroll-behavior: contain;
+      background: var(--surface); border: 1px solid var(--line);
+      border-radius: 18px; padding: 16px; box-shadow: var(--shadow-pop);
+      outline: none;
+    }
+    .settings-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding-bottom: 12px; border-bottom: 1px solid var(--line);
+    }
+    .settings-head h2 { margin: 0; font-size: 15.5px; font-weight: 600; }
+    .icon-close {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 36px; height: 36px; border-radius: 10px;
+      border: 1px solid transparent; background: transparent; color: var(--ink2); cursor: pointer;
+    }
+    .icon-close:hover { background: var(--subtle); color: var(--ink); }
+    @media (pointer: coarse) {
+      .icon-close { width: 44px; height: 44px; }
+    }
+    .settings-section { padding: 14px 0; border-bottom: 1px solid var(--line); }
+    .settings-section:last-child { padding-bottom: 2px; border-bottom: none; }
+    .setting-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 14px;
+    }
+    .setting-meta { min-width: 0; flex: 1; }
+    .setting-title {
+      display: block; font-size: 14px; font-weight: 500; color: var(--ink);
+      margin: 0; cursor: pointer;
+    }
+    .setting-desc { margin: 4px 0 0; font-size: 12px; line-height: 1.45; color: var(--ink3); }
+    .toggle-switch {
+      appearance: none; -webkit-appearance: none;
+      position: relative; flex-shrink: 0;
+      width: 48px; height: 28px; margin: 0; padding: 0;
+      border-radius: 999px; border: 1px solid var(--line);
+      background: var(--subtle); cursor: pointer;
+      transition: background-color .18s ease, border-color .18s ease;
+    }
+    .toggle-switch::before {
+      content: ''; position: absolute; top: 2px; left: 2px;
+      width: 22px; height: 22px; border-radius: 50%;
+      background: var(--surface); box-shadow: 0 1px 3px rgba(0,0,0,.22);
+      transition: transform .18s ease;
+    }
+    .toggle-switch::after {
+      content: ''; position: absolute; inset: -8px;
+    }
+    .toggle-switch:checked {
+      background: var(--sage); border-color: var(--sage);
+    }
+    .toggle-switch:checked::before {
+      transform: translateX(20px);
+    }
+    .segmented {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
+      padding: 4px; background: var(--subtle); border-radius: 12px;
+    }
+    .seg-btn {
+      border: 1px solid transparent; background: transparent; color: var(--ink2);
+      min-height: 38px; padding: 6px 10px; border-radius: 9px; font-size: 13px;
+      font-weight: 500; cursor: pointer; transition: background-color .15s ease, color .15s ease;
+    }
+    .seg-btn.active {
+      background: var(--surface); color: var(--ink); border-color: var(--line);
+      box-shadow: var(--shadow-card);
+    }
+    @media (pointer: coarse) {
+      .seg-btn { min-height: 44px; }
+    }
+
     .auth-box { max-width: 420px; margin: 80px auto; }
-    .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+    .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: 12px; }
     .modal-bg {
-      position: fixed; inset: 0; background: rgba(0,0,0,.45); display: none;
-      align-items: center; justify-content: center; padding: 16px; z-index: 50;
+      position: fixed; inset: 0; background: var(--backdrop); display: none;
+      align-items: center; justify-content: center; padding: 16px; z-index: 70;
     }
     .modal-bg.open { display: flex; }
     .modal {
@@ -112,7 +355,7 @@
     }
     .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 12px 0; }
     .form-grid .full { grid-column: 1 / -1; }
-    label { display: block; font-size: 12px; color: var(--ink3); margin-bottom: 4px; }
+    .form-grid label { display: block; font-size: 12px; color: var(--ink3); margin-bottom: 4px; }
     .form-grid input, .form-grid select, .form-grid textarea { width: 100%; }
     .toast {
       position: fixed; bottom: 20px; right: 20px; background: var(--action-bg); color: var(--action-fg);
@@ -139,66 +382,80 @@
   </div>
 
   <div id="appView" class="wrap hidden">
-    <header>
+    <header class="app-header">
       <div class="brand">
-        <h1 ondblclick="toggleHiddenView()" style="user-select:none;">渡物 · Duwu</h1>
-        <p id="serverMeta">自托管个人资产与物品志 · 桌面整理台</p>
+        <h1 id="brandTitle" style="user-select:none;">渡物 · Duwu</h1>
+        <p id="serverMeta">自托管个人资产与物品志 · 多端整理台</p>
       </div>
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-        <div class="tabs">
-          <button class="tab active" data-tab="items" onclick="switchTab('items')">物品</button>
-          <button class="tab" data-tab="spaces" onclick="switchTab('spaces')">空间</button>
-          <button class="tab" data-tab="wishes" onclick="switchTab('wishes')">心愿单</button>
-          <button class="tab" data-tab="tools" onclick="switchTab('tools')">备份与维护</button>
-        </div>
-        <button class="btn" onclick="loadSnapshot()">刷新</button>
-        <button class="btn" onclick="logout()">退出</button>
+      <nav class="tabs" aria-label="主导航">
+        <button type="button" class="tab active" data-tab="items" onclick="switchTab('items')">物品</button>
+        <button type="button" class="tab" data-tab="spaces" onclick="switchTab('spaces')">空间</button>
+        <button type="button" class="tab" data-tab="wishes" onclick="switchTab('wishes')">心愿单</button>
+        <button type="button" class="tab" data-tab="tools" onclick="switchTab('tools')">备份与维护</button>
+      </nav>
+      <div class="header-actions">
+        <button type="button" class="btn" onclick="loadSnapshot()">刷新</button>
+        <button type="button" class="btn" onclick="logout()">退出</button>
+        <button type="button" class="btn" id="settingsBtn" aria-haspopup="dialog" aria-expanded="false" aria-controls="settingsDialog">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+          <span>设置</span>
+        </button>
       </div>
     </header>
 
-    <div id="hiddenBanner" class="card hidden" style="margin:14px 0 0;display:flex;justify-content:space-between;align-items:center;padding:12px 16px;">
-      <div>
-        <strong>隐藏物件视图</strong>
-        <span class="sub" style="margin-left:8px;">仅显示已隐藏的物品，主页/空间/统计与默认导出均不含此处内容</span>
-      </div>
-      <button class="btn" onclick="toggleHiddenView()">返回主页视图</button>
-    </div>
-
     <div class="stats-grid" id="statsStrip"></div>
 
-    <section id="tab-items" class="card">
-      <div class="toolbar">
-        <input id="q" placeholder="搜索名称 / 品牌 / 房间 / 序列号 / 渠道 / 备注..." style="flex:1;min-width:220px;" oninput="renderItems()" />
-        <select id="statusFilter" onchange="renderItems()">
-          <option value="inuse">在役（在用+闲置）</option>
-          <option value="active">仅在用</option>
-          <option value="idle">仅闲置</option>
-          <option value="retired">已退役</option>
-          <option value="all">全部状态</option>
-        </select>
-        <select id="catFilter" onchange="renderItems()"></select>
-        <select id="sortBy" onchange="renderItems()">
-          <option value="newest">最新购入</option>
-          <option value="priceDesc">投入最高</option>
-          <option value="dailyDesc">日均最高</option>
-          <option value="dailyAsc">日均最低</option>
-        </select>
+    <section id="tab-items">
+      <div id="hiddenBanner" class="hidden-strip hidden" role="status" aria-live="polite">
+        <div class="hidden-strip-text">
+          <span class="pill hidden-badge">已显示隐藏物品</span>
+          <span>不计入总额和统计</span>
+        </div>
+        <button type="button" class="btn btn-sm" id="closeHiddenBtn">收起</button>
       </div>
-      <div style="overflow-x:auto;">
-        <table>
-          <thead>
-            <tr>
-              <th>物品</th>
-              <th>位置</th>
-              <th class="hide-sm">购入 / 渠道</th>
-              <th class="hide-sm">保修 / 序列号</th>
-              <th>净投入</th>
-              <th>日均</th>
-              <th>操作</th>
-            </tr>
-          </thead>
-          <tbody id="itemsBody"></tbody>
-        </table>
+
+      <div class="card items-toolbar-card">
+        <div class="toolbar">
+          <input id="q" autocomplete="off" aria-label="搜索物品" placeholder="搜索名称 / 品牌 / 房间 / 序列号 / 渠道 / 备注..." oninput="renderItems()" />
+          <select id="statusFilter">
+            <option value="inuse">在役（在用+闲置）</option>
+            <option value="active">仅在用</option>
+            <option value="idle">仅闲置</option>
+            <option value="retired">已退役</option>
+            <option value="all">全部状态</option>
+          </select>
+          <select id="catFilter" onchange="renderItems()"></select>
+          <select id="sortBy" onchange="renderItems()">
+            <option value="newest">最新购入</option>
+            <option value="priceDesc">投入最高</option>
+            <option value="dailyDesc">日均最高</option>
+            <option value="dailyAsc">日均最低</option>
+          </select>
+        </div>
+      </div>
+
+      <div id="itemsCards" class="masonry-grid hidden" aria-label="物品卡片列表"></div>
+
+      <div id="itemsTableWrap" class="card table-card">
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>物品</th>
+                <th>位置</th>
+                <th class="hide-sm">购入 / 渠道</th>
+                <th class="hide-sm">保修 / 序列号</th>
+                <th>净投入</th>
+                <th>日均</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="itemsBody"></tbody>
+          </table>
+        </div>
       </div>
     </section>
 
@@ -244,9 +501,46 @@
     </section>
   </div>
 
-  <div id="editModal" class="modal-bg" onclick="if(event.target===this)closeModal()">
+  <div id="settingsBackdrop" class="popover-bg" aria-hidden="true">
+    <div id="settingsDialog" class="settings-panel" role="dialog" aria-modal="true" aria-labelledby="settingsDialogTitle" tabindex="-1">
+      <div class="settings-head">
+        <h2 id="settingsDialogTitle">设置</h2>
+        <button type="button" class="icon-close" id="settingsCloseBtn" aria-label="关闭设置">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <path d="M18 6L6 18M6 6l12 12"></path>
+          </svg>
+        </button>
+      </div>
+      <div class="settings-section">
+        <div class="setting-row">
+          <div class="setting-meta">
+            <label class="setting-title" for="showHiddenSwitch">显示隐藏物品</label>
+            <p class="setting-desc" id="showHiddenDesc">仅本次查看，不计入总额和统计</p>
+          </div>
+          <input id="showHiddenSwitch" type="checkbox" role="switch" class="toggle-switch" aria-describedby="showHiddenDesc" aria-checked="false" />
+        </div>
+      </div>
+      <div class="settings-section">
+        <div class="setting-row">
+          <label class="setting-title" for="hideMoneySwitch">隐藏金额</label>
+          <input id="hideMoneySwitch" type="checkbox" role="switch" class="toggle-switch" aria-checked="false" />
+        </div>
+      </div>
+      <div class="settings-section">
+        <div class="setting-meta" style="margin-bottom:8px;">
+          <div class="setting-title" id="itemViewLabel">物品视图</div>
+        </div>
+        <div class="segmented" role="group" aria-labelledby="itemViewLabel">
+          <button type="button" class="seg-btn" id="viewBtnCards" data-view="cards" aria-pressed="false">瀑布流</button>
+          <button type="button" class="seg-btn" id="viewBtnTable" data-view="table" aria-pressed="false">表格</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="editModal" class="modal-bg" role="dialog" aria-modal="true" aria-labelledby="editModalTitle" onclick="if(event.target===this)closeModal()">
     <div class="modal">
-      <h3 style="margin:0 0 4px;font-size:17px;">快速整理物品</h3>
+      <h3 id="editModalTitle" style="margin:0 0 4px;font-size:17px;">快速整理物品</h3>
       <p class="sub" style="margin:0 0 10px;">支持在电脑端批量补全序列号、位置、保修与备注。</p>
       <div class="form-grid">
         <div class="full"><label>名称</label><input id="eName" /></div>
@@ -288,9 +582,19 @@
   <script>
     let snapshot = { items: [], wishes: [], archivedWishes: [], savedAmount: 0, resistedCount: 0 };
     let editingItem = null;
-    let viewingHidden = false;
+    // Hidden visibility is intentionally ephemeral (never persisted).
+    let showHiddenItems = false;
+    // Null means follow responsive viewport/pointer default ('cards' or 'table').
+    let userViewPreference = null;
+    let activeTab = 'items';
+    let publicFilters = null;
+    let hideMoney = false;
+    const visibleUploads = new Set();
     let authGeneration = 0;
-    let thumbAbort = null;
+    let masonryRaf = 0;
+    let lastMasonryWidth = 0;
+    let lastEffectiveView = null;
+    const MASONRY_ROW_UNIT = 4;
     const thumbCache = new Map();
     const thumbInflight = new Map();
 
@@ -312,6 +616,7 @@
     // Match client formatMoney: omit decimals for whole amounts, keep 2 decimals
     // for fractional amounts, and preserve fixed precision when d is explicitly passed.
     const money = (n, d) => {
+      if (hideMoney) return '¥ ••••';
       const raw = Number(n);
       const safe = Number.isFinite(raw) ? raw : 0;
       const hasExplicitDecimals = d !== undefined && d !== null;
@@ -336,6 +641,38 @@
     }
     function dailyCost(it) { return netCost(it) / heldDays(it); }
 
+    // Default to visual cards on narrow screens, mobile, and touch tablets (including landscape iPad).
+    // Wide non-touch desktops retain table view by default.
+    function defaultViewMode() {
+      const w = window.innerWidth || document.documentElement.clientWidth || 1280;
+      if (w < 1000) return 'cards';
+      const coarse = Boolean(window.matchMedia && (
+        window.matchMedia('(pointer: coarse)').matches ||
+        window.matchMedia('(hover: none)').matches ||
+        window.matchMedia('(any-pointer: coarse)').matches
+      ));
+      const hasTouch = (navigator.maxTouchPoints || 0) > 0 || ('ontouchstart' in window);
+      if ((coarse || hasTouch) && w <= 1400) return 'cards';
+      return 'table';
+    }
+
+    function effectiveViewMode() {
+      return userViewPreference || defaultViewMode();
+    }
+
+    function normalItems() {
+      return (snapshot.items || []).filter(i => !i.hidden);
+    }
+
+    function visibleInventoryItems() {
+      return showHiddenItems ? (snapshot.items || []) : normalItems();
+    }
+
+    function dailyMoney(item) {
+      const value = dailyCost(item);
+      return money(value, value < 10 ? 2 : 1);
+    }
+
     function normalizeSameOriginUploadPath(rawUrl) {
       if (!rawUrl || typeof rawUrl !== 'string') return '';
       const trimmed = rawUrl.trim();
@@ -352,11 +689,16 @@
       }
     }
 
+    function isUploadPathVisible(path) {
+      return visibleUploads.has(path);
+    }
+
     function revokeAllThumbnails() {
       authGeneration++;
-      if (thumbAbort) {
-        try { thumbAbort.abort(); } catch (_) {}
-        thumbAbort = null;
+      for (const entry of thumbInflight.values()) {
+        if (entry && entry.controller) {
+          try { entry.controller.abort(); } catch (_) {}
+        }
       }
       thumbInflight.clear();
       for (const objectUrl of thumbCache.values()) {
@@ -367,14 +709,24 @@
       thumbCache.clear();
     }
 
+    // Revoke object URLs and abort in-flight requests for paths no longer visible
+    // (including hidden-only thumbnails as soon as hidden mode collapses).
     function pruneThumbCache() {
-      const activePaths = new Set();
-      for (const it of (snapshot.items || [])) {
+      visibleUploads.clear();
+      for (const it of visibleInventoryItems()) {
         const p = normalizeSameOriginUploadPath(it.imageUrl);
-        if (p) activePaths.add(p);
+        if (p) visibleUploads.add(p);
+      }
+      for (const [path, entry] of thumbInflight.entries()) {
+        if (!visibleUploads.has(path)) {
+          if (entry && entry.controller) {
+            try { entry.controller.abort(); } catch (_) {}
+          }
+          thumbInflight.delete(path);
+        }
       }
       for (const [path, objectUrl] of thumbCache.entries()) {
-        if (!activePaths.has(path) || objectUrl === null) {
+        if (!visibleUploads.has(path) || objectUrl === null) {
           if (objectUrl) {
             try { URL.revokeObjectURL(objectUrl); } catch (_) {}
           }
@@ -383,24 +735,161 @@
       }
     }
 
+    function clearEditModalFields() {
+      const textIds = ['eName', 'eBrand', 'eCategory', 'ePrice', 'eDate', 'eChannel', 'eRoom', 'eContainer', 'eWarranty', 'eSerial', 'eMaintDays', 'eMaintDate', 'eNote'];
+      for (const id of textIds) {
+        const el = document.getElementById(id);
+        if (el) el.value = '';
+      }
+      const statusEl = document.getElementById('eStatus');
+      if (statusEl) statusEl.value = 'active';
+      const hiddenEl = document.getElementById('eHidden');
+      if (hiddenEl) hiddenEl.checked = false;
+    }
+
+    function openSettings() {
+      const backdrop = document.getElementById('settingsBackdrop');
+      const dialog = document.getElementById('settingsDialog');
+      const btn = document.getElementById('settingsBtn');
+      if (!backdrop || !dialog) return;
+      syncSettingsUI();
+      backdrop.classList.add('open');
+      backdrop.setAttribute('aria-hidden', 'false');
+      if (btn) btn.setAttribute('aria-expanded', 'true');
+      dialog.focus();
+    }
+
+    function closeSettings({ restoreFocus = true } = {}) {
+      const backdrop = document.getElementById('settingsBackdrop');
+      const btn = document.getElementById('settingsBtn');
+      if (!backdrop) return;
+      const wasOpen = backdrop.classList.contains('open');
+      backdrop.classList.remove('open');
+      backdrop.setAttribute('aria-hidden', 'true');
+      if (btn) btn.setAttribute('aria-expanded', 'false');
+      if (wasOpen && restoreFocus && btn && btn.offsetParent !== null) {
+        btn.focus();
+      }
+    }
+
+    function syncSettingsUI() {
+      const moneySwitch = document.getElementById('hideMoneySwitch');
+      moneySwitch.checked = hideMoney;
+      moneySwitch.setAttribute('aria-checked', String(hideMoney));
+      const sw = document.getElementById('showHiddenSwitch');
+      if (sw) {
+        sw.checked = showHiddenItems;
+        sw.setAttribute('aria-checked', showHiddenItems ? 'true' : 'false');
+      }
+      const mode = effectiveViewMode();
+      lastEffectiveView = mode;
+      const btnCards = document.getElementById('viewBtnCards');
+      const btnTable = document.getElementById('viewBtnTable');
+      if (btnCards) {
+        btnCards.classList.toggle('active', mode === 'cards');
+        btnCards.setAttribute('aria-pressed', mode === 'cards' ? 'true' : 'false');
+      }
+      if (btnTable) {
+        btnTable.classList.toggle('active', mode === 'table');
+        btnTable.setAttribute('aria-pressed', mode === 'table' ? 'true' : 'false');
+      }
+      const banner = document.getElementById('hiddenBanner');
+      if (banner) {
+        banner.classList.toggle('hidden', !showHiddenItems);
+      }
+    }
+
+    function rebuildCategoryFilter() {
+      const cats = Array.from(new Set(visibleInventoryItems().map(i => i.category).filter(Boolean)));
+      const catSel = document.getElementById('catFilter');
+      if (!catSel) return;
+      const curCat = catSel.value;
+      catSel.innerHTML = '<option value="">全部分类</option>' + cats.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
+      catSel.value = cats.includes(curCat) ? curCat : '';
+    }
+
+    // Collapse hidden visibility and scrub hidden-only DOM, options, hidden edit overlay,
+    // and hidden-only thumbnails while leaving normal unfinished forms intact.
+    function collapseHiddenMode({ closeSettingsPanel = false, restoreFocus = false, skipRender = false } = {}) {
+      const wasHiddenVisible = showHiddenItems;
+      const wasEditingHidden = Boolean(editingItem && editingItem.hidden);
+      showHiddenItems = false;
+      if (closeSettingsPanel) {
+        closeSettings({ restoreFocus });
+      }
+      if (wasEditingHidden) {
+        closeModal();
+      }
+      syncSettingsUI();
+      if (wasHiddenVisible) {
+        pruneThumbCache();
+        rebuildCategoryFilter();
+        // Never leave hidden search text or private-only categories on the public page.
+        if (publicFilters) {
+          for (const [id, value] of Object.entries(publicFilters)) {
+            const el = document.getElementById(id);
+            el.value = value;
+            if (id === 'catFilter' && el.selectedIndex === -1) el.value = '';
+          }
+        }
+        publicFilters = null;
+        if (!skipRender && !document.getElementById('appView').classList.contains('hidden')) {
+          renderItems();
+        }
+      }
+    }
+
+    function setShowHiddenItems(next) {
+      const target = Boolean(next);
+      if (!target) {
+        collapseHiddenMode({ closeSettingsPanel: false });
+        return;
+      }
+      if (showHiddenItems) return;
+      publicFilters = Object.fromEntries(['q', 'statusFilter', 'catFilter'].map(id => [id, document.getElementById(id).value]));
+      document.getElementById('q').value = '';
+      document.getElementById('catFilter').value = '';
+      document.getElementById('statusFilter').value = 'all';
+      showHiddenItems = true;
+      pruneThumbCache();
+      if (activeTab !== 'items') {
+        switchTab('items');
+      }
+      syncSettingsUI();
+      rebuildCategoryFilter();
+      renderItems();
+    }
+
+    function setViewMode(mode) {
+      if (mode !== 'cards' && mode !== 'table') return;
+      userViewPreference = mode;
+      syncSettingsUI();
+      renderItems();
+    }
+
     function resetSessionView() {
       revokeAllThumbnails();
       snapshot = { items: [], wishes: [], archivedWishes: [], savedAmount: 0, resistedCount: 0 };
-      editingItem = null;
-      viewingHidden = false;
+      showHiddenItems = false;
+      publicFilters = null;
+      visibleUploads.clear();
+      hideMoney = false;
+      closeSettings({ restoreFocus: false });
       closeModal();
-      const ids = ['itemsBody', 'statsStrip', 'spacesGrid', 'wishesList', 'archivedWishesList'];
+      const qEl = document.getElementById('q');
+      if (qEl) qEl.value = '';
+      const statusEl = document.getElementById('statusFilter');
+      if (statusEl) statusEl.value = 'inuse';
+      const catEl = document.getElementById('catFilter');
+      if (catEl) catEl.innerHTML = '<option value="">全部分类</option>';
+      const ids = ['itemsCards', 'itemsBody', 'statsStrip', 'spacesGrid', 'wishesList', 'archivedWishesList'];
       for (const id of ids) {
         const el = document.getElementById(id);
         if (el) el.innerHTML = '';
       }
       const cleanup = document.getElementById('cleanupResult');
       if (cleanup) cleanup.textContent = '';
-      const banner = document.getElementById('hiddenBanner');
-      if (banner) {
-        banner.classList.add('hidden');
-        banner.style.display = 'none';
-      }
+      syncSettingsUI();
     }
 
     function showAuthRequired() {
@@ -411,22 +900,20 @@
     }
 
     async function fetchThumbnailObjectURL(path, gen) {
-      if (gen !== authGeneration) return null;
+      if (gen !== authGeneration || !isUploadPathVisible(path)) return null;
       if (thumbCache.has(path)) return thumbCache.get(path);
-      if (thumbInflight.has(path)) return thumbInflight.get(path);
+      if (thumbInflight.has(path)) return thumbInflight.get(path).promise;
 
-      if (!thumbAbort) thumbAbort = new AbortController();
-      const signal = thumbAbort.signal;
-
+      const controller = new AbortController();
       const reqPromise = (async () => {
         try {
           const res = await fetch(path, {
             headers: authHeaders(),
             credentials: 'omit',
             cache: 'no-store',
-            signal
+            signal: controller.signal
           });
-          if (gen !== authGeneration) return null;
+          if (gen !== authGeneration || !isUploadPathVisible(path)) return null;
           if (res.status === 401) {
             showAuthRequired();
             return null;
@@ -436,13 +923,13 @@
             return null;
           }
           const blob = await res.blob();
-          if (gen !== authGeneration) return null;
+          if (gen !== authGeneration || !isUploadPathVisible(path)) return null;
           if (!blob || blob.size === 0 || (blob.type && !blob.type.startsWith('image/'))) {
             thumbCache.set(path, null);
             return null;
           }
           const objectUrl = URL.createObjectURL(blob);
-          if (gen !== authGeneration) {
+          if (gen !== authGeneration || !isUploadPathVisible(path)) {
             URL.revokeObjectURL(objectUrl);
             return null;
           }
@@ -451,14 +938,33 @@
         } catch (_) {
           return null;
         } finally {
-          if (gen === authGeneration) {
+          const current = thumbInflight.get(path);
+          if (current && current.controller === controller) {
             thumbInflight.delete(path);
           }
         }
       })();
 
-      thumbInflight.set(path, reqPromise);
+      thumbInflight.set(path, { promise: reqPromise, controller });
       return reqPromise;
+    }
+
+    const FALLBACK_SVG_MARKUP =
+      '<svg class="card-thumb-fallback-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<path d="M3 7l9-5 9 5v10l-9 5-9-5z M3 7l9 5 9-5 M12 12v10 M7.5 4.5l9 5"></path>' +
+      '</svg>';
+
+    function applyCardStageFallback(stage) {
+      if (!stage || !stage.isConnected) return;
+      stage.className = 'card-thumb-stage is-fallback';
+      stage.setAttribute('aria-hidden', 'true');
+      stage.removeAttribute('data-upload-path');
+      stage.innerHTML = FALLBACK_SVG_MARKUP;
+      const category = document.createElement('span');
+      category.className = 'card-category';
+      category.textContent = stage.dataset.category || '未分类';
+      stage.appendChild(category);
+      scheduleMasonryLayout();
     }
 
     function hydrateThumbnails(container) {
@@ -467,11 +973,30 @@
       const gen = authGeneration;
       slots.forEach((slot) => {
         const path = slot.getAttribute('data-upload-path');
+        const kind = slot.getAttribute('data-thumb-kind') || 'table';
         if (!path) return;
         fetchThumbnailObjectURL(path, gen).then((objectUrl) => {
           if (gen !== authGeneration || !slot.isConnected) return;
           if (!objectUrl) {
+            if (kind === 'card') {
+              applyCardStageFallback(slot);
+            } else {
+              slot.removeAttribute('data-upload-path');
+            }
+            return;
+          }
+          if (kind === 'card') {
+            const imgEl = document.createElement('img');
+            imgEl.className = 'card-thumb-img';
+            imgEl.alt = '';
+            imgEl.decoding = 'async';
+            imgEl.addEventListener('load', scheduleMasonryLayout, { once: true });
+            imgEl.addEventListener('error', () => applyCardStageFallback(slot), { once: true });
+            imgEl.src = objectUrl;
+            slot.className = 'card-thumb-stage has-image';
             slot.removeAttribute('data-upload-path');
+            slot.replaceChildren(imgEl);
+            scheduleMasonryLayout();
             return;
           }
           const imgEl = document.createElement('img');
@@ -486,6 +1011,57 @@
           slot.replaceWith(imgEl);
         });
       });
+    }
+
+    function getMasonryGapPx(grid) {
+      const cs = getComputedStyle(grid);
+      const colGap = parseFloat(cs.columnGap);
+      return Number.isFinite(colGap) && colGap > 0 ? colGap : 12;
+    }
+
+    // Fit amounts within a single line even for unusually large balances.
+    function fitAmounts() {
+      const values = [...document.querySelectorAll('.stat-val, .card-daily, .card-days')];
+      for (const el of values) el.style.fontSize = '';
+      // Optical sizing and font hinting can change glyph widths after a
+      // resize. Measure the remaining overflows in batches before writing.
+      let pending = values;
+      for (let pass = 0; pass < 3 && pending.length; pass++) {
+        const sizes = pending.flatMap(el => {
+          const width = el.clientWidth;
+          if (width < 4 || el.scrollWidth <= width) return [];
+          const size = parseFloat(getComputedStyle(el).fontSize);
+          return [[el, size * (width - 2) / el.scrollWidth]];
+        });
+        for (const [el, size] of sizes) el.style.fontSize = size + 'px';
+        pending = sizes.map(([el]) => el);
+      }
+    }
+
+    function layoutMasonry() {
+      masonryRaf = 0;
+      fitAmounts();
+      const grid = document.getElementById('itemsCards');
+      if (!grid || grid.classList.contains('hidden') || grid.offsetParent === null) return;
+      const cards = grid.querySelectorAll('.item-card');
+      if (!cards.length) return;
+      const gap = getMasonryGapPx(grid);
+      const spans = new Array(cards.length);
+      for (let i = 0; i < cards.length; i++) {
+        const h = cards[i].getBoundingClientRect().height;
+        spans[i] = Math.max(1, Math.ceil((h + gap) / MASONRY_ROW_UNIT));
+      }
+      for (let i = 0; i < cards.length; i++) {
+        const next = 'span ' + spans[i];
+        if (cards[i].style.gridRowEnd !== next) {
+          cards[i].style.gridRowEnd = next;
+        }
+      }
+    }
+
+    function scheduleMasonryLayout() {
+      if (masonryRaf) return;
+      masonryRaf = requestAnimationFrame(layoutMasonry);
     }
 
     async function loadSnapshot() {
@@ -539,36 +1115,23 @@
       document.getElementById('authErr').textContent = '';
     }
 
-    window.addEventListener('pagehide', revokeAllThumbnails);
-    window.addEventListener('storage', (ev) => {
-      if (ev.key === 'duwu_web_token') {
-        resetSessionView();
-        loadSnapshot();
-      }
-    });
-
     function switchTab(name) {
+      activeTab = name;
+      if (name !== 'items') {
+        collapseHiddenMode({ closeSettingsPanel: true, restoreFocus: false, skipRender: false });
+      }
       document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
       ['items', 'spaces', 'wishes', 'tools'].forEach(t => {
         document.getElementById('tab-' + t).classList.toggle('hidden', t !== name);
       });
-    }
-
-    function toggleHiddenView() {
-      viewingHidden = !viewingHidden;
-      const banner = document.getElementById('hiddenBanner');
-      banner.classList.toggle('hidden', !viewingHidden);
-      banner.style.display = viewingHidden ? 'flex' : 'none';
-      if (viewingHidden) switchTab('items');
-      renderAll();
-    }
-
-    function scopedItems() {
-      return (snapshot.items || []).filter(i => viewingHidden ? Boolean(i.hidden) : !i.hidden);
+      if (name === 'items' && effectiveViewMode() === 'cards') {
+        scheduleMasonryLayout();
+      }
     }
 
     function renderAll() {
-      const items = scopedItems();
+      // Overview totals strictly exclude hidden items at all times.
+      const items = normalItems();
       const inUse = items.filter(i => i.status !== 'retired');
       const totalVal = inUse.reduce((s, i) => s + Number(i.price || 0) + extrasTotal(i), 0);
       const totalDaily = inUse.reduce((s, i) => s + dailyCost(i), 0);
@@ -576,56 +1139,129 @@
       const idleCnt = items.filter(i => i.status === 'idle').length;
 
       document.getElementById('statsStrip').innerHTML = `
-        <div class="card"><div class="stat-label">${viewingHidden ? '隐藏在役总资产' : '在役总资产'}（${inUse.length} 件）</div><div class="stat-val">${money(totalVal)}</div></div>
-        <div class="card"><div class="stat-label">综合日均 / 月均</div><div class="stat-val">${money(totalDaily, 1)}<span style="font-size:13px;color:var(--ink3);font-weight:400;"> /天</span></div></div>
+        <div class="card"><div class="stat-label">在役总资产（${inUse.length} 件）</div><div class="stat-val">${money(totalVal)}</div></div>
+        <div class="card"><div class="stat-label">日均持有成本</div><div class="stat-val">${money(totalDaily, 1)}<span class="stat-unit"> /天</span></div></div>
         <div class="card"><div class="stat-label">退役累计回血</div><div class="stat-val sage">${money(recovered)}</div></div>
         <div class="card"><div class="stat-label">理性省下（${snapshot.resistedCount || 0} 件） · 闲置 ${idleCnt}</div><div class="stat-val ochre">${money(snapshot.savedAmount || 0)}</div></div>
       `;
 
-      const cats = Array.from(new Set(items.map(i => i.category).filter(Boolean)));
-      const catSel = document.getElementById('catFilter');
-      const curCat = catSel.value;
-      catSel.innerHTML = '<option value="">全部分类</option>' + cats.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
-      if (cats.includes(curCat)) catSel.value = curCat;
-
+      syncSettingsUI();
+      rebuildCategoryFilter();
       renderItems();
       renderSpaces();
       renderWishes();
+      scheduleMasonryLayout();
     }
 
-    function renderItems() {
+    function getFilteredSortedItems() {
       const q = (document.getElementById('q').value || '').trim().toLowerCase();
       const sf = document.getElementById('statusFilter').value;
       const cf = document.getElementById('catFilter').value;
       const sort = document.getElementById('sortBy').value;
 
-      let list = scopedItems().filter(it => {
+      const list = visibleInventoryItems().filter(it => {
         if (sf === 'inuse' && it.status === 'retired') return false;
         if (sf === 'active' && it.status !== 'active') return false;
         if (sf === 'idle' && it.status !== 'idle') return false;
         if (sf === 'retired' && it.status !== 'retired') return false;
         if (cf && it.category !== cf) return false;
         if (q) {
-          const hay = [it.name, it.brand, it.category, it.room, it.container, it.channel, it.serialNumber, it.note, ...(it.extras||[]).map(e=>e.name)].join(' ').toLowerCase();
+          const hay = [it.name, it.brand, it.category, it.room, it.container, it.channel, it.serialNumber, it.note, ...(it.extras || []).map(e => e.name)].join(' ').toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;
       });
 
       list.sort((a, b) => {
-        if (sort === 'priceDesc') return (b.price + extrasTotal(b)) - (a.price + extrasTotal(a));
+        if (sort === 'priceDesc') return (Number(b.price || 0) + extrasTotal(b)) - (Number(a.price || 0) + extrasTotal(a));
         if (sort === 'dailyDesc') return dailyCost(b) - dailyCost(a);
         if (sort === 'dailyAsc') return dailyCost(a) - dailyCost(b);
         return (b.purchaseDate || '').localeCompare(a.purchaseDate || '');
       });
+      return list;
+    }
 
+    function renderItems() {
+      const list = getFilteredSortedItems();
+      const mode = effectiveViewMode();
+      const cardsEl = document.getElementById('itemsCards');
+      const tableWrap = document.getElementById('itemsTableWrap');
       const tbody = document.getElementById('itemsBody');
+
+      // Render only the active view container and scrub the inactive one to prevent duplicate DOM.
+      if (mode === 'cards') {
+        tbody.innerHTML = '';
+        tableWrap.classList.add('hidden');
+        cardsEl.classList.remove('hidden');
+        if (!list.length) {
+          fitAmounts();
+          cardsEl.innerHTML = '<div class="card masonry-empty">暂无符合条件的物品</div>';
+          return;
+        }
+        cardsEl.innerHTML = list.map(it => {
+          const isHidden = Boolean(it.hidden);
+          const statusBadge = it.status === 'idle'
+            ? '<span class="pill idle">闲置</span>'
+            : it.status === 'retired'
+              ? '<span class="pill retired">已退役</span>'
+              : '<span class="pill sage">在用</span>';
+          const hiddenBadge = isHidden ? '<span class="pill hidden-badge">已隐藏</span>' : '';
+          const place = [it.room, it.container].filter(Boolean).join(' · ');
+          const metaParts = [it.brand, place].filter(Boolean);
+          const metaHtml = metaParts.length ? `<span class="card-meta">${esc(metaParts.join(' · '))}</span>` : '';
+          const uploadPath = normalizeSameOriginUploadPath(it.imageUrl);
+          const cachedUrl = uploadPath ? thumbCache.get(uploadPath) : undefined;
+          let thumbHtml;
+          if (!uploadPath || cachedUrl === null) {
+            thumbHtml = `<span class="card-thumb-stage is-fallback" aria-hidden="true">${FALLBACK_SVG_MARKUP}<span class="card-category">${esc(it.category || "未分类")}</span></span>`;
+          } else if (cachedUrl) {
+            thumbHtml = `<span class="card-thumb-stage has-image" data-category="${esc(it.category)}"><img class="card-thumb-img" src="${esc(cachedUrl)}" alt="" decoding="async" /></span>`;
+          } else {
+            thumbHtml = `<span class="card-thumb-stage is-loading" data-category="${esc(it.category)}" data-upload-path="${esc(uploadPath)}" data-thumb-kind="card" aria-hidden="true"></span>`;
+          }
+          return `<button type="button" class="item-card${isHidden ? ' is-hidden-item' : ''}" data-item-id="${esc(it.id)}"${isHidden ? ' data-hidden-item="true"' : ''}>
+            ${thumbHtml}
+            <span class="card-body">
+              <span class="card-title">${esc(it.name)}</span>
+              <span class="card-badges">${statusBadge}${hiddenBadge}</span>
+              ${metaHtml}
+              <span class="card-metrics">
+                <span class="card-daily">${dailyMoney(it)}/天</span>
+                <span class="card-days">陪伴 ${heldDays(it)} 天</span>
+              </span>
+            </span>
+          </button>`;
+        }).join('');
+
+        cardsEl.querySelectorAll('.card-thumb-img').forEach(img => {
+          const stage = img.closest('.card-thumb-stage');
+          img.addEventListener('load', scheduleMasonryLayout, { once: true });
+          img.addEventListener('error', () => applyCardStageFallback(stage), { once: true });
+          if (img.complete) {
+            scheduleMasonryLayout();
+          } else if (typeof img.decode === 'function') {
+            img.decode().then(scheduleMasonryLayout, () => {});
+          }
+        });
+        hydrateThumbnails(cardsEl);
+        layoutMasonry();
+        scheduleMasonryLayout();
+        return;
+      }
+
+      cardsEl.innerHTML = '';
+      cardsEl.classList.add('hidden');
+      tableWrap.classList.remove('hidden');
+      fitAmounts();
+
       if (!list.length) {
         tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--ink3);padding:32px;">暂无符合条件的物品</td></tr>';
         return;
       }
       tbody.innerHTML = list.map(it => {
+        const isHidden = Boolean(it.hidden);
         const statusLabel = it.status === 'idle' ? '<span class="pill idle">闲置</span>' : it.status === 'retired' ? '<span class="pill retired">退役</span>' : '';
+        const hiddenLabel = isHidden ? '<span class="pill hidden-badge">已隐藏</span>' : '';
         const uploadPath = normalizeSameOriginUploadPath(it.imageUrl);
         const cachedUrl = uploadPath ? thumbCache.get(uploadPath) : undefined;
         const img = uploadPath
@@ -633,14 +1269,14 @@
               ? `<img class="thumb" src="${esc(cachedUrl)}" alt="" />`
               : (cachedUrl === null
                   ? `<div class="thumb"></div>`
-                  : `<div class="thumb" data-upload-path="${esc(uploadPath)}"></div>`))
+                  : `<div class="thumb" data-upload-path="${esc(uploadPath)}" data-thumb-kind="table"></div>`))
           : `<div class="thumb"></div>`;
-        return `<tr>
+        return `<tr${isHidden ? ' class="is-hidden-row" data-hidden-item="true"' : ''}>
           <td>
             <div class="item-cell">
               ${img}
               <div>
-                <div><strong>${esc(it.name)}</strong> ${statusLabel}</div>
+                <div><strong>${esc(it.name)}</strong> ${statusLabel} ${hiddenLabel}</div>
                 <div class="sub">${esc(it.brand || '—')} · ${esc(it.category)} · 陪伴 ${heldDays(it)} 天</div>
               </div>
             </div>
@@ -649,15 +1285,22 @@
           <td class="hide-sm">${esc(it.purchaseDate)}<div class="sub">${esc(it.channel || '—')}</div></td>
           <td class="hide-sm">${esc(it.warrantyEnd || '—')}<div class="sub">${esc(it.serialNumber || '—')}</div></td>
           <td class="num">${money(netCost(it))}</td>
-          <td class="num">${money(dailyCost(it), 1)}/天</td>
-          <td><button class="btn" data-item-id="${esc(it.id)}" onclick="openEdit(this.dataset.itemId)">编辑</button></td>
+          <td class="num">${dailyMoney(it)}/天</td>
+          <td><button type="button" class="btn" data-edit-id="${esc(it.id)}">编辑</button></td>
         </tr>`;
       }).join('');
+      tbody.querySelectorAll('img.thumb').forEach(img => {
+        img.addEventListener('error', () => {
+          const fallback = document.createElement('div');
+          fallback.className = 'thumb';
+          img.replaceWith(fallback);
+        }, { once: true });
+      });
       hydrateThumbnails(tbody);
     }
 
     function renderSpaces() {
-      const inUse = (snapshot.items || []).filter(i => !i.hidden && i.status !== 'retired');
+      const inUse = normalItems().filter(i => i.status !== 'retired');
       const byRoom = Object.create(null);
       for (const it of inUse) {
         const r = it.room || '未分类';
@@ -675,7 +1318,7 @@
         return `<div class="card">
           <div style="display:flex;justify-content:space-between;align-items:center;">
             <strong>${esc(room)}</strong>
-            <button class="btn" data-room="${esc(room)}" onclick="renameRoom(this.dataset.room)">重命名</button>
+            <button type="button" class="btn" data-rename-room="${esc(room)}">重命名</button>
           </div>
           <div class="sub" style="margin:6px 0 10px;">${list.length} 件物品 · ${containers.length} 处位置 · 总值 ${money(total)}</div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;">${containers.map(c => `<span class="pill">${esc(c)}</span>`).join('')}</div>
@@ -714,8 +1357,10 @@
     }
 
     function openEdit(id) {
-      editingItem = (snapshot.items || []).find(i => i.id === id);
-      if (!editingItem) return;
+      const found = (snapshot.items || []).find(i => i.id === id);
+      if (!found) return;
+      if (found.hidden && !showHiddenItems) return;
+      editingItem = found;
       document.getElementById('eName').value = editingItem.name || '';
       document.getElementById('eBrand').value = editingItem.brand || '';
       document.getElementById('eCategory').value = editingItem.category || '';
@@ -734,7 +1379,12 @@
       document.getElementById('editModal').classList.add('open');
     }
 
-    function closeModal() { document.getElementById('editModal').classList.remove('open'); }
+    function closeModal() {
+      const modal = document.getElementById('editModal');
+      if (modal) modal.classList.remove('open');
+      editingItem = null;
+      clearEditModalFields();
+    }
 
     // Parse a numeric form input while allowing empty/0 defaults and decimals,
     // and rejecting malformed or negative numbers before sending to the server.
@@ -801,6 +1451,7 @@
         headers: authHeaders(true),
         body: JSON.stringify(updated)
       });
+      if (res.status === 401) { showAuthRequired(); return; }
       if (!res.ok) { toast(await readErrorMessage(res, '保存失败')); return; }
       closeModal();
       toast('已保存修改');
@@ -855,6 +1506,138 @@
       toast(`已清理 ${data.deletedCount} 个文件`);
     }
 
+    function handleViewportUpdate() {
+      const nextMode = effectiveViewMode();
+      if (userViewPreference === null && nextMode !== lastEffectiveView) {
+        syncSettingsUI();
+        if (!document.getElementById('appView').classList.contains('hidden')) {
+          renderItems();
+        }
+        return;
+      }
+      if (nextMode === 'cards') {
+        scheduleMasonryLayout();
+      } else {
+        fitAmounts();
+      }
+    }
+
+    // Wire UI events via delegation (no inline handlers derived from data).
+    document.getElementById('settingsBtn').addEventListener('click', () => {
+      const backdrop = document.getElementById('settingsBackdrop');
+      if (backdrop.classList.contains('open')) {
+        closeSettings({ restoreFocus: true });
+      } else {
+        openSettings();
+      }
+    });
+    document.getElementById('settingsCloseBtn').addEventListener('click', () => closeSettings({ restoreFocus: true }));
+    document.getElementById('settingsBackdrop').addEventListener('click', (ev) => {
+      if (ev.target === ev.currentTarget) closeSettings({ restoreFocus: true });
+    });
+    document.getElementById('showHiddenSwitch').addEventListener('change', (ev) => {
+      setShowHiddenItems(ev.target.checked);
+    });
+    document.getElementById('hideMoneySwitch').addEventListener('change', (ev) => {
+      hideMoney = ev.target.checked;
+      renderAll();
+    });
+    document.getElementById('viewBtnCards').addEventListener('click', () => setViewMode('cards'));
+    document.getElementById('viewBtnTable').addEventListener('click', () => setViewMode('table'));
+    document.getElementById('closeHiddenBtn').addEventListener('click', () => setShowHiddenItems(false));
+    document.getElementById('statusFilter').addEventListener('change', () => {
+      renderItems();
+    });
+    document.getElementById('itemsCards').addEventListener('click', (ev) => {
+      const card = ev.target.closest('.item-card[data-item-id]');
+      if (card) openEdit(card.dataset.itemId);
+    });
+    document.getElementById('itemsBody').addEventListener('click', (ev) => {
+      const btn = ev.target.closest('button[data-edit-id]');
+      if (btn) openEdit(btn.dataset.editId);
+    });
+    document.getElementById('spacesGrid').addEventListener('click', (ev) => {
+      const btn = ev.target.closest('button[data-rename-room]');
+      if (btn) renameRoom(btn.dataset.renameRoom);
+    });
+
+    document.addEventListener('keydown', (ev) => {
+      const settingsBackdrop = document.getElementById('settingsBackdrop');
+      const settingsOpen = settingsBackdrop && settingsBackdrop.classList.contains('open');
+      if (ev.key === 'Escape') {
+        if (settingsOpen) {
+          ev.preventDefault();
+          closeSettings({ restoreFocus: true });
+          return;
+        }
+        const editModal = document.getElementById('editModal');
+        if (editModal && editModal.classList.contains('open')) {
+          ev.preventDefault();
+          closeModal();
+        }
+        return;
+      }
+      if (ev.key === 'Tab' && settingsOpen) {
+        const dialog = document.getElementById('settingsDialog');
+        const focusables = dialog.querySelectorAll('button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])');
+        if (!focusables.length) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (ev.shiftKey && (document.activeElement === first || document.activeElement === dialog)) {
+          ev.preventDefault();
+          last.focus();
+        } else if (!ev.shiftKey && document.activeElement === last) {
+          ev.preventDefault();
+          first.focus();
+        }
+      }
+    });
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        collapseHiddenMode({ closeSettingsPanel: true, restoreFocus: false });
+      }
+    });
+    window.addEventListener('pagehide', () => {
+      collapseHiddenMode({ closeSettingsPanel: true, restoreFocus: false, skipRender: false });
+      revokeAllThumbnails();
+    });
+    window.addEventListener('pageshow', (ev) => {
+      if (ev.persisted && !document.getElementById('appView').classList.contains('hidden')) {
+        renderItems();
+      }
+    });
+    window.addEventListener('storage', (ev) => {
+      if (ev.key === 'duwu_web_token') {
+        resetSessionView();
+        loadSnapshot();
+      }
+    });
+    window.addEventListener('resize', handleViewportUpdate);
+    if (window.matchMedia) {
+      const coarseMq = window.matchMedia('(pointer: coarse)');
+      if (coarseMq && coarseMq.addEventListener) {
+        coarseMq.addEventListener('change', handleViewportUpdate);
+      }
+    }
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver((entries) => {
+        for (const entry of entries) {
+          const w = Math.round(entry.contentRect.width);
+          if (w > 0 && w !== lastMasonryWidth) {
+            lastMasonryWidth = w;
+            scheduleMasonryLayout();
+          }
+        }
+      });
+      ro.observe(document.getElementById('itemsCards'));
+    }
+
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(scheduleMasonryLayout);
+    }
+
+    syncSettingsUI();
     loadSnapshot();
   </script>
 </body>

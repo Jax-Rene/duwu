@@ -13,6 +13,7 @@ import '../../core/theme.dart';
 import '../../core/widgets.dart';
 import '../app_view_model.dart';
 import 'add_item_sheet.dart';
+import 'private_catalog_route.dart';
 
 /// Formats the warranty status line for [item] at [reference].
 String formatWarrantyStatusText(AssetItem item, [DateTime? reference]) {
@@ -718,10 +719,10 @@ class ItemDetailPage extends StatelessWidget {
     XFile? picked;
     try {
       final picker = ImagePicker();
-      picked = await picker.pickImage(
-        source: source,
-        maxWidth: 1800,
-        imageQuality: 88,
+      picked = await withCatalogPicker(
+        context,
+        () =>
+            picker.pickImage(source: source, maxWidth: 1800, imageQuality: 88),
       );
     } catch (e) {
       if (context.mounted) {
@@ -781,7 +782,7 @@ class ItemDetailPage extends StatelessWidget {
                           setDialogState(() => deleting = true);
                           try {
                             await vm.removeReceiptPhoto(item.id, url);
-                            if (ctx.mounted) Navigator.pop(ctx);
+                            if (ctx.mounted) finishCatalogRoute(ctx);
                           } catch (e) {
                             if (!ctx.mounted) return;
                             setDialogState(() => deleting = false);
@@ -940,11 +941,13 @@ class ItemDetailPage extends StatelessWidget {
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(
                           content: Text(
-                            wasHidden ? '已恢复至主页显示' : '已移入隐藏物件，长按首页「渡物」标题可查看',
+                            wasHidden
+                                ? '已恢复至主页显示'
+                                : '已隐藏，可在首页右上角「设置」中打开「显示隐藏物品」',
                           ),
                         ),
                       );
-                      Navigator.pop(context);
+                      finishCatalogRoute(context);
                     }
                   } catch (e) {
                     if (context.mounted) {
@@ -964,7 +967,7 @@ class ItemDetailPage extends StatelessWidget {
                   Navigator.pop(ctx);
                   try {
                     await vm.deleteItem(item.id);
-                    if (context.mounted) Navigator.pop(context);
+                    if (context.mounted) finishCatalogRoute(context);
                   } catch (e) {
                     if (context.mounted) {
                       _showErrorSnackBar(
@@ -1441,7 +1444,7 @@ class ItemDetailPage extends StatelessWidget {
                                     name,
                                     parsed.value!,
                                   );
-                                  if (ctx.mounted) Navigator.pop(ctx);
+                                  if (ctx.mounted) finishCatalogRoute(ctx);
                                 } catch (e) {
                                   if (ctx.mounted) {
                                     setModalState(() {
@@ -1587,7 +1590,7 @@ class ItemDetailPage extends StatelessWidget {
                                   });
                                   try {
                                     await vm.deleteExtra(item.id, extra.id);
-                                    if (ctx.mounted) Navigator.pop(ctx);
+                                    if (ctx.mounted) finishCatalogRoute(ctx);
                                   } catch (e) {
                                     if (ctx.mounted) {
                                       setModalState(() {
@@ -1658,7 +1661,7 @@ class ItemDetailPage extends StatelessWidget {
                                         amount: parsed.value!,
                                       ),
                                     );
-                                    if (ctx.mounted) Navigator.pop(ctx);
+                                    if (ctx.mounted) finishCatalogRoute(ctx);
                                   } catch (e) {
                                     if (ctx.mounted) {
                                       setModalState(() {
@@ -1827,7 +1830,7 @@ class ItemDetailPage extends StatelessWidget {
                                     parsed.value!,
                                     reason,
                                   );
-                                  if (ctx.mounted) Navigator.pop(ctx);
+                                  if (ctx.mounted) finishCatalogRoute(ctx);
                                 } catch (e) {
                                   if (ctx.mounted) {
                                     setModalState(() {

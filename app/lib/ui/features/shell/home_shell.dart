@@ -482,6 +482,7 @@ class _HomeShellState extends State<HomeShell> {
     final c = context.g;
     final bottomPad = MediaQuery.paddingOf(context).bottom;
     const dockHeight = 58.0;
+    final dockInset = ((MediaQuery.sizeOf(context).width - 480) / 2).clamp(16.0, double.infinity);
     final dockBottom = bottomPad + 12.0;
     final pages = [
       ItemsPage(
@@ -517,14 +518,14 @@ class _HomeShellState extends State<HomeShell> {
                 actions: _buildDialActions(),
                 onDismiss: _closeDial,
                 bottomOffset: dockBottom + 68,
-                rightOffset: 16,
+                rightOffset: dockInset,
               ),
             ),
 
             // Split Floating Liquid Glass Archipelago Dock + Detached "+" Button
             Positioned(
-              left: 16,
-              right: 16,
+              left: dockInset,
+              right: dockInset,
               bottom: dockBottom,
               child: Row(
                 children: [

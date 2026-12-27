@@ -11,6 +11,7 @@ import '../../core/theme.dart';
 import '../../core/widgets.dart';
 import '../app_view_model.dart';
 import '../settings/settings_page.dart';
+import 'private_catalog_route.dart';
 
 /// Detects whether clipboard / pasted text looks like a share page or share copy
 /// from common Chinese e-commerce platforms (JD, Taobao/Tmall, Xiaohongshu,
@@ -799,7 +800,7 @@ class _OrderImportPageState extends State<OrderImportPage> {
     ScaffoldMessenger.of(
       context,
     ).showSnackBar(SnackBar(content: Text(summary)));
-    Navigator.of(context).pop(_importedSessionCount);
+    finishCatalogRoute(context, _importedSessionCount);
   }
 
   @override

@@ -15,6 +15,7 @@ import '../app_view_model.dart';
 import '../settings/settings_page.dart';
 import 'item_detail_page.dart';
 import 'order_import_page.dart';
+import 'private_catalog_route.dart';
 
 export '../../core/form_validation.dart';
 
@@ -120,10 +121,7 @@ Future<void> showAddItemSheet(
   messenger.hideCurrentSnackBar();
   final controller = messenger.showSnackBar(
     SnackBar(
-      content: Text(
-        '已保存，当前筛选未显示',
-        style: TextStyle(color: c.actionFg),
-      ),
+      content: Text('已保存，当前筛选未显示', style: TextStyle(color: c.actionFg)),
       backgroundColor: c.actionBg,
       behavior: SnackBarBehavior.floating,
       margin: EdgeInsets.fromLTRB(
@@ -350,10 +348,10 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
   Future<void> _pickPhoto(ImageSource source) async {
     try {
       final picker = ImagePicker();
-      final xfile = await picker.pickImage(
-        source: source,
-        maxWidth: 1600,
-        imageQuality: 88,
+      final xfile = await withCatalogPicker(
+        context,
+        () =>
+            picker.pickImage(source: source, maxWidth: 1600, imageQuality: 88),
       );
       if (xfile == null || !mounted) return;
       setState(() => _applyPhotoPreview(File(xfile.path)));
@@ -697,7 +695,7 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
         await widget.vm.saveItem(item);
       }
       saved = true;
-      if (mounted) Navigator.pop(context, item);
+      if (mounted) finishCatalogRoute(context, item);
     } catch (e) {
       if (mounted) {
         setState(() {
@@ -1334,7 +1332,7 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
                               const SizedBox(width: 8),
                               Expanded(
                                 child: Text(
-                                  '不在主页、统计与分享中显示',
+                                  '首页默认隐藏，设置中可临时查看',
                                   textAlign: TextAlign.right,
                                   style: TextStyle(
                                     fontSize: 12.5,

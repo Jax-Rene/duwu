@@ -19,6 +19,53 @@ enum AssetSortMode { newest, priceDesc, dailyDesc, dailyAsc }
 
 enum StatusScope { active, idle, retired }
 
+/// The caller supplies the permitted inventory. A null scope includes retired
+/// items as well, for the dedicated hidden-items manager.
+List<AssetItem> filterCatalogItems(
+  Iterable<AssetItem> source, {
+  required StatusScope? scope,
+  required String category,
+  required String query,
+  required AssetSortMode sortMode,
+}) {
+  final q = query.trim().toLowerCase();
+  final list = source.where((it) {
+    if (scope == StatusScope.active && it.status == ItemStatus.retired) {
+      return false;
+    }
+    if (scope == StatusScope.idle && it.status != ItemStatus.idle) {
+      return false;
+    }
+    if (scope == StatusScope.retired && it.status != ItemStatus.retired) {
+      return false;
+    }
+    if (category != '全部' && it.category.trim() != category) return false;
+    if (q.isNotEmpty) {
+      final extrasHay = it.extras.map((e) => e.name).join(' ');
+      final hay =
+          '${it.name} ${it.brand} ${it.room} ${it.container} ${it.category} '
+                  '${it.channel} ${it.serialNumber} ${it.note} $extrasHay'
+              .toLowerCase();
+      if (!hay.contains(q)) return false;
+    }
+    return true;
+  }).toList();
+
+  list.sort((a, b) {
+    switch (sortMode) {
+      case AssetSortMode.newest:
+        return b.purchaseDate.compareTo(a.purchaseDate);
+      case AssetSortMode.priceDesc:
+        return b.totalInvested.compareTo(a.totalInvested);
+      case AssetSortMode.dailyDesc:
+        return b.dailyCost().compareTo(a.dailyCost());
+      case AssetSortMode.dailyAsc:
+        return a.dailyCost().compareTo(b.dailyCost());
+    }
+  });
+  return list;
+}
+
 /// Builds up to 40 upcoming local reminders for warranty expiry, wish cooling
 /// maturity, and maintenance cycles using DST-safe calendar-day arithmetic.
 List<ScheduledReminder> buildScheduledReminders({
@@ -196,7 +243,7 @@ class AppViewModel extends ChangeNotifier {
   List<AssetItem> get allItems =>
       _repo.snapshot.items.where((i) => !i.hidden).toList();
 
-  /// Hidden items shown only inside the discreet HiddenItemsPage.
+  /// Only used by explicit preview and hidden inventory management.
   List<AssetItem> get hiddenItems =>
       _repo.snapshot.items.where((i) => i.hidden).toList();
 
@@ -248,44 +295,13 @@ class AppViewModel extends ChangeNotifier {
     return set.toList();
   }
 
-  List<AssetItem> get filteredItems {
-    final q = _searchQuery.trim().toLowerCase();
-    final list = allItems.where((it) {
-      if (_scope == StatusScope.active && it.status == ItemStatus.retired) {
-        return false;
-      }
-      if (_scope == StatusScope.idle && it.status != ItemStatus.idle) {
-        return false;
-      }
-      if (_scope == StatusScope.retired && it.status != ItemStatus.retired) {
-        return false;
-      }
-      if (_category != '全部' && it.category != _category) return false;
-      if (q.isNotEmpty) {
-        final extrasHay = it.extras.map((e) => e.name).join(' ');
-        final hay =
-            '${it.name} ${it.brand} ${it.room} ${it.container} ${it.category} '
-                    '${it.channel} ${it.serialNumber} ${it.note} $extrasHay'
-                .toLowerCase();
-        if (!hay.contains(q)) return false;
-      }
-      return true;
-    }).toList();
-
-    list.sort((a, b) {
-      switch (_sortMode) {
-        case AssetSortMode.newest:
-          return b.purchaseDate.compareTo(a.purchaseDate);
-        case AssetSortMode.priceDesc:
-          return b.totalInvested.compareTo(a.totalInvested);
-        case AssetSortMode.dailyDesc:
-          return b.dailyCost().compareTo(a.dailyCost());
-        case AssetSortMode.dailyAsc:
-          return a.dailyCost().compareTo(b.dailyCost());
-      }
-    });
-    return list;
-  }
+  List<AssetItem> get filteredItems => filterCatalogItems(
+    allItems,
+    scope: _scope,
+    category: _category,
+    query: _searchQuery,
+    sortMode: _sortMode,
+  );
 
   AssetItem? findItemById(String id) {
     for (final it in rawAllItems) {
