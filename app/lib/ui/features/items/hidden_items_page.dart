@@ -294,7 +294,11 @@ class _HiddenItemsPageState extends State<HiddenItemsPage> {
                                 ),
                               ),
                             ),
-                            height: 36,
+                            height:
+                                (MediaQuery.textScalerOf(context).scale(13.5) *
+                                            1.5 +
+                                        16)
+                                    .clamp(44.0, double.infinity),
                             child: ListView.separated(
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 20,
@@ -427,16 +431,19 @@ class _HiddenItemsPageState extends State<HiddenItemsPage> {
           onPressed: () => Navigator.pop(context),
           tooltip: '返回',
         ),
-        Text(
-          '隐藏物件',
-          style: TextStyle(
-            fontSize: 19,
-            fontWeight: FontWeight.w600,
-            letterSpacing: -0.3,
-            color: c.ink,
+        Expanded(
+          child: Text(
+            '隐藏物件',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 19,
+              fontWeight: FontWeight.w600,
+              letterSpacing: -0.3,
+              color: c.ink,
+            ),
           ),
         ),
-        const Spacer(),
         IconButton(
           icon: Icon(Icons.search_rounded, size: 21, color: c.inkSecondary),
           onPressed: () => setState(() => _searching = true),

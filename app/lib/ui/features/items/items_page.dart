@@ -27,12 +27,14 @@ class ItemsPage extends StatefulWidget {
     this.searchTrigger,
     this.onOpenSettings,
     this.isActiveTab = true,
+    this.navigationEpoch = 0,
   });
 
   final AppViewModel vm;
   final ValueListenable<int>? searchTrigger;
   final VoidCallback? onOpenSettings;
   final bool isActiveTab;
+  final int navigationEpoch;
 
   @override
   State<ItemsPage> createState() => _ItemsPageState();
@@ -106,6 +108,9 @@ class _ItemsPageState extends State<ItemsPage> with WidgetsBindingObserver {
     if (oldWidget.searchTrigger != widget.searchTrigger) {
       oldWidget.searchTrigger?.removeListener(_onSearchTriggered);
       widget.searchTrigger?.addListener(_onSearchTriggered);
+    }
+    if (widget.navigationEpoch != oldWidget.navigationEpoch) {
+      _setPreview(false);
     }
     if (oldWidget.isActiveTab && !widget.isActiveTab) {
       _setPreview(false);

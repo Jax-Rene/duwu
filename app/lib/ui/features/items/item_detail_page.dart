@@ -41,16 +41,60 @@ String formatMaintenanceStatusText(AssetItem item, [DateTime? reference]) {
   return '每 ${item.maintenanceDays} 天 · 已到期 ${-maintLeft} 天';
 }
 
-class ItemDetailPage extends StatelessWidget {
+class ItemDetailPage extends StatefulWidget {
   const ItemDetailPage({super.key, required this.vm, required this.itemId});
 
   final AppViewModel vm;
   final String itemId;
 
   @override
+  State<ItemDetailPage> createState() => _ItemDetailPageState();
+}
+
+class _ItemDetailPageState extends State<ItemDetailPage> {
+  ModalRoute<dynamic>? _route;
+  bool _closeScheduled = false;
+
+  AppViewModel get vm => widget.vm;
+  String get itemId => widget.itemId;
+
+  bool _canCloseRoute(ModalRoute<dynamic>? route) =>
+      route != null && route.isActive && route.isCurrent && !route.isFirst;
+
+  AssetItem? _readableItem(String id) {
+    if (!mounted) return null;
+    final latest = vm.findItemById(id);
+    if (latest == null || (latest.hidden && !isPrivateCatalogRoute(context))) {
+      return null;
+    }
+    return latest;
+  }
+
+  void _scheduleCloseIfNeeded(ModalRoute<dynamic>? route) {
+    if (_closeScheduled || !_canCloseRoute(route)) return;
+    _closeScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _closeScheduled = false;
+      if (!mounted) return;
+      final currentRoute = _route;
+      final latest = vm.findItemById(itemId);
+      if (latest == null || !latest.hidden || isPrivateCatalogRoute(context)) {
+        return;
+      }
+      if (currentRoute == null || !_canCloseRoute(currentRoute)) return;
+      final navigator = currentRoute.navigator;
+      if (navigator == null || !navigator.mounted) return;
+      navigator.removeRoute(currentRoute);
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
-    ShortcutNavigationGuard.markPoppableRoute(ModalRoute.of(context));
+    final route = ModalRoute.of(context);
+    _route = route;
+    ShortcutNavigationGuard.markPoppableRoute(route);
     final c = context.g;
+    final allowHidden = isPrivateCatalogRoute(context);
 
     return ListenableBuilder(
       listenable: vm,
@@ -62,6 +106,12 @@ class ItemDetailPage extends StatelessWidget {
             appBar: AppBar(),
             body: const Center(child: Text('物品已删除')),
           );
+        }
+        if (item.hidden && !allowHidden) {
+          // Never render hidden item data on a non-private route; wait until
+          // any upper modal/sheet leaves before closing only this detail route.
+          _scheduleCloseIfNeeded(route);
+          return Scaffold(backgroundColor: c.canvas);
         }
 
         final now = DateTime.now();
@@ -864,7 +914,10 @@ class ItemDetailPage extends StatelessWidget {
                 title: const Text('编辑物品信息'),
                 onTap: () {
                   Navigator.pop(ctx);
-                  showAddItemSheet(context, vm, initialItem: item);
+                  final latest = _readableItem(item.id);
+                  if (latest != null) {
+                    showAddItemSheet(context, vm, initialItem: latest);
+                  }
                 },
               ),
               Divider(height: 1, color: c.hairline),
@@ -878,7 +931,10 @@ class ItemDetailPage extends StatelessWidget {
                 ),
                 onTap: () {
                   Navigator.pop(ctx);
-                  _openResaleCopySheet(context, item);
+                  final latest = _readableItem(item.id);
+                  if (latest != null) {
+                    _openResaleCopySheet(context, latest);
+                  }
                 },
               ),
               Divider(height: 1, color: c.hairline),
@@ -935,6 +991,14 @@ class ItemDetailPage extends StatelessWidget {
                 onTap: () async {
                   final wasHidden = item.hidden;
                   Navigator.pop(ctx);
+                  final latest = vm.findItemById(item.id);
+                  if (latest == null) return;
+                  if (latest.hidden != wasHidden) {
+                    if (context.mounted && isPrivateCatalogRoute(context)) {
+                      finishCatalogRoute(context);
+                    }
+                    return;
+                  }
                   try {
                     await vm.toggleHidden(item.id);
                     if (context.mounted) {
@@ -1090,7 +1154,10 @@ class ItemDetailPage extends StatelessWidget {
             final mid = ((current.suggestedMin + current.suggestedMax) / 2)
                 .roundToDouble();
             Navigator.pop(ctx);
-            _openRetireSheet(context, item, initialRecovered: mid);
+            final latest = _readableItem(item.id);
+            if (latest != null) {
+              _openRetireSheet(context, latest, initialRecovered: mid);
+            }
           }
 
           final scrollableBody = SingleChildScrollView(
@@ -1939,7 +2006,10 @@ class ItemDetailPage extends StatelessWidget {
                         ? null
                         : () {
                             Navigator.pop(ctx);
-                            _openResaleCopySheet(context, item);
+                            final latest = _readableItem(item.id);
+                            if (latest != null) {
+                              _openResaleCopySheet(context, latest);
+                            }
                           },
                     icon: Icon(
                       Icons.auto_awesome_outlined,

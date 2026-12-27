@@ -6,6 +6,13 @@ import 'package:flutter/material.dart';
 import '../../core/theme.dart';
 
 final _sessions = Expando<_PrivateSession>();
+final _privateRoutes = Expando<bool>();
+
+/// Whether [context] belongs to a route opened through [openPrivateCatalogPage].
+bool isPrivateCatalogRoute(BuildContext context) {
+  final route = ModalRoute.of(context);
+  return route != null && _privateRoutes[route] == true;
+}
 
 /// A hidden collection and its details share one return point.
 Future<void> openPrivateCatalogPage(
@@ -19,16 +26,37 @@ Future<void> openPrivateCatalogPage(
     ModalRoute.of(context),
   );
   final route = CupertinoPageRoute<void>(builder: builder, settings: settings);
+  _privateRoutes[route] = true;
   session.pages.add(route);
   try {
     await nav.push(route);
   } finally {
     session.pages.remove(route);
-    if (session.pages.isEmpty) {
+    if (session.pages.isEmpty && session.draft == null) {
       session.dispose();
       if (_sessions[nav] == session) _sessions[nav] = null;
     }
   }
+}
+
+/// An initially public sheet can become sensitive before it has been
+/// saved. Keep its contents covered on background just like a private editor.
+/// Existing private routes already protect their child sheets.
+void protectHiddenDraft(BuildContext context) {
+  final nav = Navigator.of(context);
+  final sheet = ModalRoute.of(context);
+  if (sheet == null || _sessions[nav] != null) return;
+  final session = _PrivateSession(nav, null)..draft = sheet;
+  _sessions[nav] = session;
+  unawaited(
+    sheet.popped.then<void>((_) {
+      session.draft = null;
+      if (session.pages.isEmpty && _sessions[nav] == session) {
+        _sessions[nav] = null;
+        session.dispose();
+      }
+    }),
+  );
 }
 
 /// Launching the system camera or gallery also pauses the app. Keep the
@@ -68,6 +96,7 @@ class _PrivateSession {
   final NavigatorState nav;
   final Route<dynamic>? parent;
   final pages = <Route<void>>{};
+  Route<dynamic>? draft;
   late final AppLifecycleListener _listener;
   int pickers = 0;
   Route<void>? _cover;
@@ -86,7 +115,7 @@ class _PrivateSession {
   void hide() {
     if (!nav.mounted ||
         _cover?.isActive == true ||
-        !pages.any((r) => r.isActive)) {
+        (draft?.isActive != true && !pages.any((r) => r.isActive))) {
       return;
     }
     if (pickers == 0 && pages.any((r) => r.isCurrent)) {

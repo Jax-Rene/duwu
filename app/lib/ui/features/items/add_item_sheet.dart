@@ -327,6 +327,12 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_hidden) protectHiddenDraft(context);
+  }
+
+  @override
   void dispose() {
     widget.onDispose?.call();
     _nameCtrl.removeListener(_onNameChanged);
@@ -1345,7 +1351,10 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
                                 child: Switch.adaptive(
                                   value: _hidden,
                                   activeTrackColor: c.actionBg,
-                                  onChanged: (v) => setState(() => _hidden = v),
+                                  onChanged: (v) {
+                                    if (v) protectHiddenDraft(context);
+                                    setState(() => _hidden = v);
+                                  },
                                 ),
                               ),
                             ],

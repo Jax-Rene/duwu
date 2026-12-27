@@ -9,6 +9,8 @@ import 'package:duwu_app/ui/core/theme.dart';
 import 'package:duwu_app/ui/features/app_view_model.dart';
 import 'package:duwu_app/ui/features/items/items_page.dart';
 import 'package:duwu_app/ui/features/items/item_catalog.dart';
+import 'package:duwu_app/ui/features/items/item_detail_page.dart';
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -38,6 +40,7 @@ Future<AppViewModel> mountHome(
   bool dark = false,
   List<AssetItem>? data,
   ValueNotifier<bool>? active,
+  ValueNotifier<int>? navigation,
 }) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = Size(width, height);
@@ -50,6 +53,7 @@ Future<AppViewModel> mountHome(
   await repo.init();
   final vm = AppViewModel(repository: repo);
   final tab = active ?? ValueNotifier(true);
+  final nav = navigation ?? ValueNotifier(0);
   await tester.pumpWidget(
     MaterialApp(
       theme: DuwuTheme.build(dark),
@@ -62,8 +66,14 @@ Future<AppViewModel> mountHome(
       home: Scaffold(
         body: ValueListenableBuilder(
           valueListenable: tab,
-          builder: (_, isActive, child) =>
-              ItemsPage(vm: vm, isActiveTab: isActive),
+          builder: (_, isActive, child) => ValueListenableBuilder(
+            valueListenable: nav,
+            builder: (_, epoch, _) => ItemsPage(
+              vm: vm,
+              isActiveTab: isActive,
+              navigationEpoch: epoch,
+            ),
+          ),
         ),
       ),
     ),
@@ -346,6 +356,52 @@ void main() {
     },
   );
 
+  testWidgets('a public detail stops rendering immediately on a remote hide', (
+    tester,
+  ) async {
+    final vm = await mountHome(tester);
+    await tap(tester, find.text('公开物品1'));
+    expect(find.text('编辑'), findsOneWidget);
+    await vm.toggleHidden('id1');
+    await tester.pumpAndSettle();
+    expect(find.text('编辑'), findsNothing);
+    expect(find.text('公开物品1'), findsNothing);
+    expect(find.text('设置'), findsOneWidget);
+    await background(tester);
+    expect(find.text('公开物品1'), findsNothing);
+  });
+
+  testWidgets(
+    'a public editor shields an unsaved hidden draft and closes only its detail after save',
+    (tester) async {
+      final vm = await mountHome(tester, height: 1280);
+      await tap(tester, find.text('公开物品1'));
+      await tap(tester, find.text('编辑'));
+      final toggle = find.byType(Switch).last;
+      await tester.ensureVisible(toggle);
+      await tester.pumpAndSettle();
+      await tap(tester, toggle);
+      expect(tester.widget<Switch>(toggle).value, isTrue);
+      await background(tester);
+      expect(find.text('继续操作'), findsOneWidget);
+      expect(find.text('公开物品1'), findsNothing);
+      await tap(tester, find.text('继续操作'));
+      await tap(tester, find.text('保存'));
+      expect(vm.findItemById('id1')?.hidden, isTrue);
+      expect(find.text('公开物品1'), findsNothing);
+      expect(find.text('编辑'), findsNothing);
+      expect(find.text('设置'), findsOneWidget);
+      await background(tester);
+      expect(find.text('公开物品1'), findsNothing);
+      await preview(tester);
+      await tap(tester, find.text('公开物品1'));
+      expect(find.text('编辑'), findsOneWidget);
+      await background(tester);
+      expect(find.text('公开物品1'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('backgrounding a private detail returns to the public catalog', (
     tester,
   ) async {
@@ -396,9 +452,53 @@ void main() {
         DuwuColors.dark.canvas,
       );
       await tap(tester, find.text('排序'));
-      await tap(tester, find.text('总价从高到低'));
+      final priceSort = find.ancestor(
+        of: find.text('总价从高到低'),
+        matching: find.byType(CheckedPopupMenuItem<AssetSortMode>),
+      );
+      await tester.ensureVisible(priceSort);
+      await tester.pumpAndSettle();
+      await tap(tester, priceSort);
       expect(vm.sortMode, AssetSortMode.priceDesc);
       await closePanel(tester);
+    },
+  );
+
+  testWidgets(
+    'accepted external navigation closes the preview without a pause',
+    (tester) async {
+      final navigation = ValueNotifier(0);
+      await mountHome(tester, width: 840, navigation: navigation);
+      await preview(tester);
+      expect(find.text('已显示隐藏物品'), findsOneWidget);
+      navigation.value++;
+      await tester.pumpAndSettle();
+      expect(find.text('已显示隐藏物品'), findsNothing);
+      expect(find.text('私人物品2'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'hidden manager fits 2x text on a narrow screen with multiple categories',
+    (tester) async {
+      await mountHome(
+        tester,
+        width: 320,
+        height: 720,
+        scale: 2,
+        data: [
+          sample(2, hidden: true),
+          sample(3, hidden: true).copyWith(category: '数码'),
+        ],
+      );
+      await openPanel(tester);
+      final manage = find.text('管理隐藏物品');
+      await tester.ensureVisible(manage);
+      await tester.pumpAndSettle();
+      await tap(tester, manage);
+      expect(find.text('隐藏物件'), findsOneWidget);
+      expect(find.text('特别收藏'), findsWidgets);
+      expect(tester.takeException(), isNull);
     },
   );
 
@@ -431,6 +531,231 @@ void main() {
       expect(find.textContaining('私人物品'), findsNothing);
     },
   );
+  testWidgets(
+    'hiding an item from public detail edit button redacts and closes only the detail',
+    (tester) async {
+      final vm = await mountHome(
+        tester,
+        height: 2150,
+        data: [
+          sample(1).copyWith(note: '敏感备注1', serialNumber: 'SN-PUBLIC-1'),
+          sample(2, hidden: true),
+          sample(3),
+        ],
+      );
+      await tap(tester, find.text('公开物品1'));
+      expect(find.byType(ItemDetailPage), findsOneWidget);
+      expect(find.text('敏感备注1'), findsOneWidget);
+      await tap(tester, find.text('编辑'));
+      final hiddenSwitch = find.byType(Switch);
+      await tester.ensureVisible(hiddenSwitch);
+      await tester.pumpAndSettle();
+      await tap(tester, hiddenSwitch);
+      await tap(tester, find.text('保存'));
+      expect(vm.findItemById('id1')!.hidden, isTrue);
+      expect(find.byType(ItemDetailPage), findsNothing);
+      expect(find.text('公开物品3'), findsOneWidget);
+      expect(find.textContaining('公开物品1', skipOffstage: false), findsNothing);
+      expect(find.textContaining('敏感备注1', skipOffstage: false), findsNothing);
+      expect(
+        find.textContaining('SN-PUBLIC-1', skipOffstage: false),
+        findsNothing,
+      );
+      await background(tester);
+      expect(find.text('公开物品3'), findsOneWidget);
+      expect(find.textContaining('敏感备注1', skipOffstage: false), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'hiding an item from public detail more menu closes only the detail',
+    (tester) async {
+      final vm = await mountHome(
+        tester,
+        height: 2150,
+        data: [
+          sample(1).copyWith(note: '敏感备注1'),
+          sample(3).copyWith(note: '敏感备注3'),
+        ],
+      );
+      await tap(tester, find.text('公开物品1'));
+      await tap(tester, find.byIcon(Icons.more_horiz_rounded));
+      await tap(tester, find.text('编辑物品信息'));
+      final hiddenSwitch = find.byType(Switch);
+      await tester.ensureVisible(hiddenSwitch);
+      await tester.pumpAndSettle();
+      await tap(tester, hiddenSwitch);
+      await tap(tester, find.text('保存'));
+      expect(vm.findItemById('id1')!.hidden, isTrue);
+      expect(find.byType(ItemDetailPage), findsNothing);
+      expect(find.text('公开物品3'), findsOneWidget);
+      expect(find.textContaining('敏感备注1', skipOffstage: false), findsNothing);
+
+      await tap(tester, find.text('公开物品3'));
+      await tap(tester, find.byIcon(Icons.more_horiz_rounded));
+      await tap(tester, find.text('隐藏此物品'));
+      expect(vm.findItemById('id3')!.hidden, isTrue);
+      expect(find.byType(ItemDetailPage), findsNothing);
+      expect(find.byType(ItemsPage), findsOneWidget);
+      expect(find.textContaining('敏感备注3', skipOffstage: false), findsNothing);
+      expect(find.text('已隐藏，可在首页右上角「设置」中打开「显示隐藏物品」'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'non-private detail opened for an already-hidden item never renders sensitive data and closes',
+    (tester) async {
+      final vm = await mountHome(tester, height: 2150);
+      final homeCtx = tester.element(find.text('公开物品1'));
+      unawaited(
+        Navigator.of(homeCtx).push<void>(
+          CupertinoPageRoute<void>(
+            builder: (_) => ItemDetailPage(vm: vm, itemId: 'id2'),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.textContaining('私人物品2', skipOffstage: false), findsNothing);
+      expect(find.textContaining('私有备注', skipOffstage: false), findsNothing);
+      expect(find.text('编辑', skipOffstage: false), findsNothing);
+      await tester.pumpAndSettle();
+      expect(find.byType(ItemDetailPage), findsNothing);
+      expect(find.text('公开物品1'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'non-private root detail for a hidden item stays redacted without popping root',
+    (tester) async {
+      final repo = DuwuRepository(
+        storage: _StubStorage([sample(2, hidden: true)]),
+        apiClient: ApiClient(),
+      );
+      await repo.init();
+      final vm = AppViewModel(repository: repo);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: DuwuTheme.build(false),
+          home: ItemDetailPage(vm: vm, itemId: 'id2'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(ItemDetailPage), findsOneWidget);
+      expect(find.textContaining('私人物品2', skipOffstage: false), findsNothing);
+      expect(find.textContaining('私有备注', skipOffstage: false), findsNothing);
+      expect(find.text('编辑', skipOffstage: false), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'sync hiding an item closes an unobstructed non-private detail and waits behind modals',
+    (tester) async {
+      final vm = await mountHome(
+        tester,
+        height: 2150,
+        data: [
+          sample(1).copyWith(note: '同步敏感备注1'),
+          sample(3).copyWith(note: '同步敏感备注3'),
+        ],
+      );
+
+      await tap(tester, find.text('公开物品1'));
+      await vm.saveItem(vm.findItemById('id1')!.copyWith(hidden: true));
+      await tester.pump();
+      expect(find.textContaining('同步敏感备注1', skipOffstage: false), findsNothing);
+      await tester.pumpAndSettle();
+      expect(find.byType(ItemDetailPage), findsNothing);
+      expect(find.text('公开物品3'), findsOneWidget);
+
+      await tap(tester, find.text('公开物品3'));
+      final detailOwner = tester.element(find.text('同步敏感备注3'));
+      final sheetResult = showModalBottomSheet<int>(
+        context: detailOwner,
+        builder: (_) => const Text('保存中弹层'),
+      );
+      await tester.pumpAndSettle();
+      final sheetContext = tester.element(find.text('保存中弹层'));
+      unawaited(
+        showDialog<void>(
+          context: sheetContext,
+          builder: (_) => const AlertDialog(content: Text('确认弹窗')),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await vm.saveItem(vm.findItemById('id3')!.copyWith(hidden: true));
+      await tester.pump();
+      expect(find.textContaining('同步敏感备注3', skipOffstage: false), findsNothing);
+      expect(find.textContaining('公开物品3', skipOffstage: false), findsNothing);
+      expect(find.text('确认弹窗'), findsOneWidget);
+      expect(find.text('保存中弹层'), findsOneWidget);
+      expect(find.byType(ItemDetailPage), findsOneWidget);
+
+      Navigator.of(tester.element(find.text('确认弹窗'))).pop();
+      await tester.pumpAndSettle();
+      expect(find.text('确认弹窗'), findsNothing);
+      expect(find.text('保存中弹层'), findsOneWidget);
+      expect(find.byType(ItemDetailPage), findsOneWidget);
+      expect(find.textContaining('同步敏感备注3', skipOffstage: false), findsNothing);
+
+      finishCatalogRoute(sheetContext, 99);
+      await tester.pumpAndSettle();
+      expect(await sheetResult, 99);
+      expect(find.text('保存中弹层', skipOffstage: false), findsNothing);
+      expect(find.byType(ItemDetailPage), findsNothing);
+      expect(find.byType(ItemsPage), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'private preview and hidden manager details keep editing and background protection',
+    (tester) async {
+      final vm = await mountHome(tester, height: 2150);
+
+      await preview(tester);
+      await tap(tester, find.text('私人物品2'));
+      await tap(tester, find.text('编辑'));
+      final previewNameField = find.widgetWithText(TextField, '私人物品2');
+      await tester.ensureVisible(previewNameField);
+      await tester.pumpAndSettle();
+      await tester.enterText(previewNameField, '私人物品2改');
+      await tester.pumpAndSettle();
+      await tap(tester, find.text('保存'));
+      expect(find.byType(ItemDetailPage), findsOneWidget);
+      expect(find.text('私人物品2改'), findsOneWidget);
+      expect(find.text('私有备注'), findsOneWidget);
+      expect(vm.findItemById('id2')!.hidden, isTrue);
+      await background(tester);
+      expect(find.byType(ItemDetailPage), findsNothing);
+      expect(find.text('公开物品1'), findsOneWidget);
+      expect(find.textContaining('私人物品2', skipOffstage: false), findsNothing);
+
+      await openPanel(tester);
+      await tap(tester, find.text('管理隐藏物品'));
+      await tap(tester, find.text('私人物品2改'));
+      await tap(tester, find.byIcon(Icons.more_horiz_rounded));
+      await tap(tester, find.text('编辑物品信息'));
+      final managerNameField = find.widgetWithText(TextField, '私人物品2改');
+      await tester.ensureVisible(managerNameField);
+      await tester.pumpAndSettle();
+      await tester.enterText(managerNameField, '私人物品2再改');
+      await tester.pumpAndSettle();
+      await tap(tester, find.text('保存'));
+      expect(find.byType(ItemDetailPage), findsOneWidget);
+      expect(find.text('私人物品2再改'), findsOneWidget);
+      expect(vm.findItemById('id2')!.hidden, isTrue);
+      await background(tester);
+      expect(find.byType(ItemDetailPage), findsNothing);
+      expect(find.text('公开物品1'), findsOneWidget);
+      expect(find.textContaining('私人物品2', skipOffstage: false), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }
 
 class _StubStorage extends LocalStorageService {
@@ -447,6 +772,12 @@ class _StubStorage extends LocalStorageService {
 
   @override
   Future<void> saveSnapshot(DuwuSnapshot snapshot) async {}
+
+  @override
+  Future<void> saveLocalData(
+    DuwuSnapshot snapshot,
+    List<PendingSyncOp> ops,
+  ) async {}
   @override
   Future<void> saveThemeMode(String mode) async {}
 

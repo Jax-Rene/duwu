@@ -187,12 +187,12 @@ class _HomeShellState extends State<HomeShell> {
       'text' => _index,
       _ => 0,
     };
-    if (_index != targetIndex || _dialOpen) {
-      setState(() {
-        _index = targetIndex;
-        _dialOpen = false;
-      });
-    }
+    // An external share or launcher intent can arrive while split-screen
+    // keeps this tab resumed. End its private preview even on the same tab.
+    setState(() {
+      _index = targetIndex;
+      _dialOpen = false;
+    });
 
     switch (type) {
       case 'item':
@@ -488,6 +488,7 @@ class _HomeShellState extends State<HomeShell> {
       ItemsPage(
         vm: widget.vm,
         searchTrigger: _searchTrigger,
+        navigationEpoch: _shortcutNavEpoch,
         isActiveTab: _index == 0,
       ),
       SpacesPage(vm: widget.vm),

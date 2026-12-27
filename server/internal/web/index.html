@@ -812,7 +812,8 @@
     // and hidden-only thumbnails while leaving normal unfinished forms intact.
     function collapseHiddenMode({ closeSettingsPanel = false, restoreFocus = false, skipRender = false } = {}) {
       const wasHiddenVisible = showHiddenItems;
-      const wasEditingHidden = Boolean(editingItem && editingItem.hidden);
+      const wasEditingHidden = Boolean(editingItem &&
+        (editingItem.hidden || document.getElementById('eHidden').checked));
       showHiddenItems = false;
       if (closeSettingsPanel) {
         closeSettings({ restoreFocus });
