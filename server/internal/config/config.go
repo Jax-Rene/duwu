@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -19,12 +20,13 @@ var (
 
 // Config holds runtime settings for the self-hosted Duwu server.
 type Config struct {
-	Addr          string
-	DataDir       string
-	DBPath        string
-	UploadDir     string
-	APIToken      string
-	PublicUploads bool
+	Addr           string
+	DataDir        string
+	DBPath         string
+	UploadDir      string
+	APIToken       string
+	PublicUploads  bool
+	PriceCheckTick time.Duration
 }
 
 func Load() Config {
@@ -34,15 +36,31 @@ func Load() Config {
 	uploadDir := envOr("DUWU_UPLOAD_DIR", filepath.Join(dataDir, "uploads"))
 	token := os.Getenv("DUWU_API_TOKEN")
 	publicUploads := isExplicitTrue(os.Getenv("DUWU_PUBLIC_UPLOADS"))
+	priceCheckTick := parsePriceCheckTick(os.Getenv("DUWU_PRICE_CHECK_INTERVAL"))
 
 	return Config{
-		Addr:          addr,
-		DataDir:       dataDir,
-		DBPath:        dbPath,
-		UploadDir:     uploadDir,
-		APIToken:      token,
-		PublicUploads: publicUploads,
+		Addr:           addr,
+		DataDir:        dataDir,
+		DBPath:         dbPath,
+		UploadDir:      uploadDir,
+		APIToken:       token,
+		PublicUploads:  publicUploads,
+		PriceCheckTick: priceCheckTick,
 	}
+}
+
+func parsePriceCheckTick(raw string) time.Duration {
+	v := strings.TrimSpace(strings.ToLower(raw))
+	if v == "" {
+		return time.Hour
+	}
+	if v == "0" || v == "off" || v == "false" || v == "disabled" {
+		return 0
+	}
+	if d, err := time.ParseDuration(v); err == nil && d > 0 {
+		return d
+	}
+	return time.Hour
 }
 
 // ValidateAPIToken ensures a configured token is non-empty, contains no whitespace,

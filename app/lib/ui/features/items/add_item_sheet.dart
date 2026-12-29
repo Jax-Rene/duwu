@@ -269,7 +269,7 @@ class _AddItemSheetBodyState extends State<_AddItemSheetBody> {
       _selectedImage = it.imageUrl;
       _stickerUrl = it.imageUrl;
     } else if (wish != null) {
-      _priceCtrl.text = formatPriceInput(wish.price);
+      _priceCtrl.text = formatPriceInput(wish.currentPrice);
       _nameCtrl.text = wish.name;
       _brandCtrl.text = wish.brand == '心愿' ? '' : wish.brand;
       _channelCtrl.text = '心愿单转入';

@@ -127,7 +127,11 @@ AssetItem sanitizeUntrustedAssetItem(AssetItem item) {
 
 WishItem sanitizeUntrustedWishItem(WishItem wish) {
   final nextImage = sanitizeUntrustedMediaUrl(wish.imageUrl);
-  return nextImage == wish.imageUrl ? wish : wish.copyWith(imageUrl: nextImage);
+  final nextSourceUrl = sanitizeUntrustedWebUrl(wish.sourceUrl);
+  if (nextImage == wish.imageUrl && nextSourceUrl == wish.sourceUrl) {
+    return wish;
+  }
+  return wish.copyWith(imageUrl: nextImage, sourceUrl: nextSourceUrl);
 }
 
 DuwuSnapshot sanitizeUntrustedSnapshot(DuwuSnapshot snapshot) {

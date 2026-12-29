@@ -195,7 +195,7 @@ func validateAssetItem(it model.AssetItem, seenExtras map[string]struct{}) error
 
 // validateWishItem enforces consistent wish bounds while allowing zero price
 // and legacy zero coolDays (defaulted to 14 on persistence).
-func validateWishItem(w model.WishItem) error {
+func validateWishItem(w model.WishItem, seenPricePoints map[string]struct{}) error {
 	if strings.TrimSpace(w.Name) == "" {
 		return apiErr(http.StatusBadRequest, "心愿名称不能为空")
 	}
@@ -205,8 +205,28 @@ func validateWishItem(w model.WishItem) error {
 	if err := validateNonNegativeAmount(w.Price, "心愿价格"); err != nil {
 		return err
 	}
+	if err := validateNonNegativeAmount(w.TargetPrice, "心理目标价位"); err != nil {
+		return err
+	}
 	if err := validateNonNegativeInt(w.CoolDays, "冷静期天数"); err != nil {
 		return err
+	}
+	if err := validateNonNegativeInt(w.MonitorIntervalHours, "监控间隔小时数"); err != nil {
+		return err
+	}
+	if seenPricePoints == nil && len(w.PriceHistory) > 0 {
+		seenPricePoints = make(map[string]struct{}, len(w.PriceHistory))
+	}
+	for _, pt := range w.PriceHistory {
+		if err := validateNonNegativeAmount(pt.Price, "心愿价格记录"); err != nil {
+			return err
+		}
+		if pt.ID != "" {
+			if _, dup := seenPricePoints[pt.ID]; dup {
+				return apiErr(http.StatusConflict, "检测到重复的心愿价格记录 ID 冲突")
+			}
+			seenPricePoints[pt.ID] = struct{}{}
+		}
 	}
 	return nil
 }
@@ -254,6 +274,7 @@ func parseAndValidateSnapshot(raw []byte) (model.Snapshot, error) {
 		}
 	}
 	seenWishes := make(map[string]struct{}, len(snap.Wishes)+len(snap.ArchivedWishes))
+	seenPricePoints := make(map[string]struct{})
 	for _, list := range [][]model.WishItem{snap.Wishes, snap.ArchivedWishes} {
 		for _, w := range list {
 			if w.ID != "" {
@@ -262,7 +283,7 @@ func parseAndValidateSnapshot(raw []byte) (model.Snapshot, error) {
 				}
 				seenWishes[w.ID] = struct{}{}
 			}
-			if err := validateWishItem(w); err != nil {
+			if err := validateWishItem(w, seenPricePoints); err != nil {
 				return model.Snapshot{}, err
 			}
 		}

@@ -11,6 +11,7 @@ import '../app_view_model.dart';
 import '../items/add_item_sheet.dart';
 import '../items/order_import_page.dart';
 import '../settings/settings_page.dart';
+import 'wish_price_widgets.dart';
 
 final _reUrl = RegExp(r'https?://[^\s\u4e00-\u9fff「」【】<>"]+');
 
@@ -47,17 +48,52 @@ class WishPage extends StatefulWidget {
   State<WishPage> createState() => _WishPageState();
 }
 
+enum _WishFilter { all, hit, dropping, ready }
+
 class _WishPageState extends State<WishPage> {
   bool _showArchive = false;
+  bool _checkingAll = false;
+  _WishFilter _filter = _WishFilter.all;
   final Set<String> _busyWishIds = <String>{};
 
   AppViewModel get vm => widget.vm;
 
-  void _showErrorSnackBar(String message) {
+  void _showSnack(String message) {
     if (!mounted) return;
     ScaffoldMessenger.maybeOf(context)
       ?..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  void _showErrorSnackBar(String message) => _showSnack(message);
+
+  Future<void> _checkAllPrices() async {
+    if (_checkingAll) return;
+    setState(() => _checkingAll = true);
+    try {
+      final outcome = await vm.checkAllWishPrices(includeAll: true);
+      if (!mounted) return;
+      _showSnack(
+        '已巡检 ${outcome.checkedCount} 件 · 更新 ${outcome.updatedCount} 条报价'
+        '${outcome.hitCount > 0 ? ' · ${outcome.hitCount} 件已达心理价位' : ''}',
+      );
+    } catch (e) {
+      _showErrorSnackBar(
+        formatItemSaveError(e, fallback: '批量查价暂未成功，请稍后重试'),
+      );
+    } finally {
+      if (mounted) setState(() => _checkingAll = false);
+    }
+  }
+
+  List<WishItem> _applyFilter(List<WishItem> list) {
+    return switch (_filter) {
+      _WishFilter.all => list,
+      _WishFilter.hit => list.where((w) => w.isTargetReached).toList(),
+      _WishFilter.dropping =>
+        list.where((w) => w.priceHistory.length > 1 && w.priceDelta < 0).toList(),
+      _WishFilter.ready => list.where((w) => w.isReady()).toList(),
+    };
   }
 
   Future<void> _runWishAction(
@@ -97,6 +133,7 @@ class _WishPageState extends State<WishPage> {
       listenable: vm,
       builder: (context, _) {
         final list = vm.wishes;
+        final filtered = _applyFilter(list);
         final archived = vm.archivedWishes;
         return CustomScrollView(
           physics: const BouncingScrollPhysics(),
@@ -105,18 +142,59 @@ class _WishPageState extends State<WishPage> {
               child: SafeArea(
                 bottom: false,
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 18, 20, 14),
+                  padding: const EdgeInsets.fromLTRB(20, 18, 20, 12),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        '心愿',
-                        style: TextStyle(
-                          fontSize: 22,
-                          fontWeight: FontWeight.w600,
-                          letterSpacing: -0.4,
-                          color: c.ink,
-                        ),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              '心愿',
+                              style: TextStyle(
+                                fontSize: 22,
+                                fontWeight: FontWeight.w600,
+                                letterSpacing: -0.4,
+                                color: c.ink,
+                              ),
+                            ),
+                          ),
+                          if (list.isNotEmpty)
+                            TextButton.icon(
+                              style: TextButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                ),
+                                minimumSize: const Size(0, 32),
+                                backgroundColor: c.surfaceSubtle,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                              ),
+                              onPressed: _checkingAll ? null : _checkAllPrices,
+                              icon: _checkingAll
+                                  ? SizedBox(
+                                      width: 12,
+                                      height: 12,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 1.8,
+                                        color: c.ink,
+                                      ),
+                                    )
+                                  : Icon(
+                                      Icons.refresh_rounded,
+                                      size: 14,
+                                      color: c.inkSecondary,
+                                    ),
+                              label: Text(
+                                _checkingAll ? '巡检中' : '巡检价格',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: c.inkSecondary,
+                                ),
+                              ),
+                            ),
+                        ],
                       ),
                       const SizedBox(height: 10),
                       Row(
@@ -145,6 +223,42 @@ class _WishPageState extends State<WishPage> {
                           ),
                         ],
                       ),
+                      if (list.isNotEmpty) ...[
+                        const SizedBox(height: 12),
+                        SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          child: Row(
+                            children: [
+                              for (final f in const [
+                                (_WishFilter.all, '全部'),
+                                (_WishFilter.hit, '已达好价'),
+                                (_WishFilter.dropping, '降价中'),
+                                (_WishFilter.ready, '冷静期满'),
+                              ])
+                                Padding(
+                                  padding: const EdgeInsets.only(right: 6),
+                                  child: ChoiceChip(
+                                    label: Text(f.$2),
+                                    selected: _filter == f.$1,
+                                    onSelected: (_) =>
+                                        setState(() => _filter = f.$1),
+                                    selectedColor: c.actionBg,
+                                    backgroundColor: c.surfaceSubtle,
+                                    labelStyle: TextStyle(
+                                      fontSize: 12,
+                                      color: _filter == f.$1
+                                          ? c.actionFg
+                                          : c.inkSecondary,
+                                    ),
+                                    side: BorderSide.none,
+                                    showCheckmark: false,
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -173,14 +287,26 @@ class _WishPageState extends State<WishPage> {
                     ),
                   ),
                 )
+              else if (filtered.isEmpty)
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 24, 20, 16),
+                    child: Center(
+                      child: Text(
+                        '当前筛选下暂无心愿',
+                        style: TextStyle(fontSize: 13.5, color: c.inkTertiary),
+                      ),
+                    ),
+                  ),
+                )
               else
                 SliverPadding(
                   padding: const EdgeInsets.fromLTRB(20, 4, 20, 16),
                   sliver: SliverList.separated(
-                    itemCount: list.length,
+                    itemCount: filtered.length,
                     separatorBuilder: (_, _) => const SizedBox(height: 12),
                     itemBuilder: (context, idx) =>
-                        _wishCard(context, list[idx]),
+                        _wishCard(context, filtered[idx]),
                   ),
                 ),
               if (archived.isNotEmpty)
@@ -341,187 +467,287 @@ class _WishPageState extends State<WishPage> {
     final waited = w.waitedDays();
     final ready = w.isReady();
     final progress = w.progress();
-    final savedUrl = _extractUrlFromReason(w.reason);
+    final savedUrl = w.effectiveSourceUrl.isNotEmpty
+        ? w.effectiveSourceUrl
+        : _extractUrlFromReason(w.reason);
     final cleanReason = _displayReasonWithoutUrl(w.reason);
+    final privacy = vm.privacyMode;
+    final showPriceRow =
+        w.monitorEnabled || w.hasTargetPrice || w.priceHistory.length > 1;
+    final (Color badgeColor, String badgeText) = w.isDualReady()
+        ? (c.sage, '双达标 · 可入手')
+        : w.isTargetReached
+        ? (c.ochre, '好价 · 冷静中')
+        : w.lastCheckStatus == 'blocked'
+        ? (c.ochre, '链接受限 · 可补价')
+        : w.lastCheckStatus == 'ai_fallback'
+        ? (c.ochre, 'AI 参考价')
+        : w.hasTargetPrice
+        ? (c.inkSecondary, '目标 ${formatMoney(w.targetPrice, privacy: privacy)}')
+        : (c.inkSecondary, '价格监控中');
 
     return HairlineCard(
       radius: 20,
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+      padding: EdgeInsets.zero,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(20),
+        onTap: busy ? null : () => showWishPriceDetailSheet(context, vm, w.id),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              SizedBox(
-                width: 58,
-                height: 58,
-                child: ProductPhotoStage(
-                  imageUrl: w.imageUrl.isEmpty
-                      ? 'asset:assets/samples/camera_360.jpg'
-                      : w.imageUrl,
-                  serverBaseUrl: vm.serverConfig.baseUrl,
-                  fit: BoxFit.contain,
-                  borderRadius: BorderRadius.circular(14),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SizedBox(
+                    width: 58,
+                    height: 58,
+                    child: ProductPhotoStage(
+                      imageUrl: w.imageUrl.isEmpty
+                          ? 'asset:assets/samples/camera_360.jpg'
+                          : w.imageUrl,
+                      serverBaseUrl: vm.serverConfig.baseUrl,
+                      fit: BoxFit.contain,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Expanded(
-                          child: Text(
-                            w.name,
-                            maxLines: 1,
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(
+                              child: Text(
+                                w.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 14.5,
+                                  fontWeight: FontWeight.w500,
+                                  color: c.ink,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: [
+                                Text(
+                                  formatMoney(w.currentPrice, privacy: privacy),
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w600,
+                                    color: c.ink,
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures(),
+                                    ],
+                                  ),
+                                ),
+                                if (!privacy &&
+                                    w.priceHistory.length > 1 &&
+                                    w.priceDelta != 0)
+                                  Text(
+                                    w.priceDelta < 0
+                                        ? '↓${formatMoney(w.priceDelta.abs())} (${w.priceDeltaPercent.toStringAsFixed(0)}%)'
+                                        : '↑${formatMoney(w.priceDelta)}',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w500,
+                                      color: w.priceDelta < 0
+                                          ? c.sage
+                                          : c.crimson,
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ],
+                        ),
+                        if (cleanReason.isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            cleanReason,
+                            maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              fontSize: 14.5,
-                              fontWeight: FontWeight.w500,
-                              color: c.ink,
+                              fontSize: 12.5,
+                              height: 1.45,
+                              color: c.inkSecondary,
                             ),
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          formatMoney(w.price, privacy: vm.privacyMode),
-                          style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w500,
-                            color: c.ink,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                          ),
-                        ),
+                        ],
                       ],
                     ),
-                    if (cleanReason.isNotEmpty) ...[
-                      const SizedBox(height: 4),
-                      Text(
-                        cleanReason,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          height: 1.45,
-                          color: c.inkSecondary,
+                  ),
+                ],
+              ),
+              if (showPriceRow) ...[
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Flexible(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: badgeColor.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          badgeText,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w500,
+                            color: badgeColor,
+                          ),
                         ),
                       ),
-                    ],
+                    ),
+                    const SizedBox(width: 8),
+                    if (!privacy && w.priceHistory.length >= 2)
+                      WishPriceSparkline(
+                        points: w.priceHistory,
+                        targetPrice: w.targetPrice,
+                        isHit: w.isTargetReached,
+                      ),
                   ],
                 ),
+              ],
+              const SizedBox(height: 12),
+              Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  Text(
+                    ready
+                        ? '已满 ${w.coolDays} 天冷静期'
+                        : '冷静中 · $waited / ${w.coolDays} 天',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: ready ? c.sage : c.inkTertiary,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                  Text(
+                    '按 1 年估 ${formatMoney(w.estimatedDailyCost, decimals: 1, privacy: privacy)}/天',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: c.inkTertiary,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(2),
+                child: LinearProgressIndicator(
+                  value: progress,
+                  minHeight: 2.5,
+                  backgroundColor: c.surfaceSubtle,
+                  valueColor: AlwaysStoppedAnimation(ready ? c.sage : c.ink),
+                ),
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                alignment: WrapAlignment.end,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 2,
+                children: [
+                  if (savedUrl != null)
+                    TextButton.icon(
+                      style: TextButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        minimumSize: const Size(0, 34),
+                      ),
+                      onPressed: () async {
+                        await copyTextWithFeedback(
+                          context,
+                          text: savedUrl,
+                          successMessage: '已复制原商品链接',
+                          failureMessage: '未能复制原商品链接，请重试',
+                        );
+                      },
+                      icon: Icon(
+                        Icons.link_rounded,
+                        size: 15,
+                        color: c.inkTertiary,
+                      ),
+                      label: Text(
+                        '复制链接',
+                        style: TextStyle(fontSize: 12, color: c.inkTertiary),
+                      ),
+                    ),
+                  TextButton(
+                    onPressed: busy
+                        ? null
+                        : () => showWishPriceDetailSheet(context, vm, w.id),
+                    child: Text(
+                      '走势',
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: busy
+                            ? c.inkSecondary.withValues(alpha: 0.45)
+                            : c.inkSecondary,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: busy
+                        ? null
+                        : () => showAddWishSheet(context, vm, initialWish: w),
+                    child: Text(
+                      '编辑',
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: busy
+                            ? c.inkSecondary.withValues(alpha: 0.45)
+                            : c.inkSecondary,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: busy ? null : () => _abandonWish(w.id),
+                    child: Text(
+                      '放弃购买',
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: busy
+                            ? c.inkTertiary.withValues(alpha: 0.45)
+                            : c.inkTertiary,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: busy
+                        ? null
+                        : () =>
+                              showAddItemSheet(context, vm, fulfillingWish: w),
+                    child: Text(
+                      '已购入 →',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: busy ? c.ink.withValues(alpha: 0.45) : c.ink,
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
-          const SizedBox(height: 14),
-          Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            spacing: 8,
-            runSpacing: 4,
-            children: [
-              Text(
-                ready
-                    ? '已满 ${w.coolDays} 天冷静期'
-                    : '冷静中 · $waited / ${w.coolDays} 天',
-                style: TextStyle(
-                  fontSize: 12,
-                  color: ready ? c.sage : c.inkTertiary,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-              ),
-              Text(
-                '按 1 年估 ${formatMoney(w.estimatedDailyCost, decimals: 1, privacy: vm.privacyMode)}/天',
-                style: TextStyle(
-                  fontSize: 12,
-                  color: c.inkTertiary,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(2),
-            child: LinearProgressIndicator(
-              value: progress,
-              minHeight: 2.5,
-              backgroundColor: c.surfaceSubtle,
-              valueColor: AlwaysStoppedAnimation(ready ? c.sage : c.ink),
-            ),
-          ),
-          const SizedBox(height: 10),
-          Wrap(
-            alignment: WrapAlignment.end,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 2,
-            children: [
-              if (savedUrl != null)
-                TextButton.icon(
-                  style: TextButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                    minimumSize: const Size(0, 34),
-                  ),
-                  onPressed: () async {
-                    await copyTextWithFeedback(
-                      context,
-                      text: savedUrl,
-                      successMessage: '已复制原商品链接',
-                      failureMessage: '未能复制原商品链接，请重试',
-                    );
-                  },
-                  icon: Icon(
-                    Icons.link_rounded,
-                    size: 15,
-                    color: c.inkTertiary,
-                  ),
-                  label: Text(
-                    '复制链接',
-                    style: TextStyle(fontSize: 12, color: c.inkTertiary),
-                  ),
-                ),
-              TextButton(
-                onPressed: busy
-                    ? null
-                    : () => showAddWishSheet(context, vm, initialWish: w),
-                child: Text(
-                  '编辑',
-                  style: TextStyle(
-                    fontSize: 13,
-                    color: busy
-                        ? c.inkSecondary.withValues(alpha: 0.45)
-                        : c.inkSecondary,
-                  ),
-                ),
-              ),
-              TextButton(
-                onPressed: busy ? null : () => _abandonWish(w.id),
-                child: Text(
-                  '放弃购买',
-                  style: TextStyle(
-                    fontSize: 13,
-                    color: busy
-                        ? c.inkTertiary.withValues(alpha: 0.45)
-                        : c.inkTertiary,
-                  ),
-                ),
-              ),
-              TextButton(
-                onPressed: busy
-                    ? null
-                    : () => showAddItemSheet(context, vm, fulfillingWish: w),
-                child: Text(
-                  '已购入 →',
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: busy ? c.ink.withValues(alpha: 0.45) : c.ink,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -585,6 +811,7 @@ class _AddWishSheetBodyState extends State<_AddWishSheetBody> {
   final _linkCtrl = TextEditingController();
   final _nameCtrl = TextEditingController();
   final _priceCtrl = TextEditingController();
+  final _targetPriceCtrl = TextEditingController();
   final _reasonCtrl = TextEditingController();
 
   String _brand = '心愿';
@@ -593,6 +820,8 @@ class _AddWishSheetBodyState extends State<_AddWishSheetBody> {
   String _sourceUrl = '';
   String _imageUrl = '';
   int _coolDays = 14;
+  bool _monitorEnabled = false;
+  int _monitorIntervalHours = 24;
 
   bool _parsing = false;
   bool _drawingSticker = false;
@@ -610,12 +839,19 @@ class _AddWishSheetBodyState extends State<_AddWishSheetBody> {
     if (w != null) {
       _nameCtrl.text = w.name;
       _priceCtrl.text = formatPriceInput(w.price);
+      if (w.targetPrice > 0) {
+        _targetPriceCtrl.text = formatPriceInput(w.targetPrice);
+      }
       _brand = w.brand.isEmpty ? '心愿' : w.brand;
       if (widget.vm.itemCategories.contains(w.category)) _category = w.category;
       _coolDays = w.coolDays;
+      _monitorEnabled = w.monitorEnabled;
+      _monitorIntervalHours = w.monitorIntervalHours;
       _imageUrl = w.imageUrl;
-      final url = _extractUrlFromReason(w.reason);
-      if (url != null) _sourceUrl = url;
+      final url = w.effectiveSourceUrl.isNotEmpty
+          ? w.effectiveSourceUrl
+          : _extractUrlFromReason(w.reason);
+      if (url != null && url.isNotEmpty) _sourceUrl = url;
       _reasonCtrl.text = _displayReasonWithoutUrl(w.reason);
     } else if (initialLink.isNotEmpty) {
       // Prefill only; never auto-submit link text before explicit user action.
@@ -638,6 +874,7 @@ class _AddWishSheetBodyState extends State<_AddWishSheetBody> {
     _linkCtrl.dispose();
     _nameCtrl.dispose();
     _priceCtrl.dispose();
+    _targetPriceCtrl.dispose();
     _reasonCtrl.dispose();
     super.dispose();
   }
@@ -721,6 +958,9 @@ class _AddWishSheetBodyState extends State<_AddWishSheetBody> {
         }
         _platform = res.platform;
         _sourceUrl = res.sourceUrl;
+        if (res.sourceUrl.isNotEmpty && !_monitorEnabled) {
+          _monitorEnabled = true;
+        }
         if (res.stickerUrl.isNotEmpty) {
           _imageUrl = res.stickerUrl;
         } else if (res.imageUrl.isNotEmpty) {
@@ -804,6 +1044,8 @@ class _AddWishSheetBodyState extends State<_AddWishSheetBody> {
     if (_sourceUrl.isNotEmpty && !reason.contains(_sourceUrl)) {
       reason = reason.isEmpty ? _sourceUrl : '$reason $_sourceUrl';
     }
+    final parsedTarget = parseItemPriceInput(_targetPriceCtrl.text);
+    final targetPrice = parsedTarget.isValid ? (parsedTarget.value ?? 0) : 0.0;
     final existing = widget.initialWish;
     // Reuse the same generated ID across retries to avoid duplicate wishes.
     final wishId =
@@ -825,6 +1067,10 @@ class _AddWishSheetBodyState extends State<_AddWishSheetBody> {
                 coolDays: _coolDays,
                 reason: reason,
                 imageUrl: _imageUrl,
+                targetPrice: targetPrice,
+                sourceUrl: _sourceUrl,
+                monitorEnabled: _monitorEnabled,
+                monitorIntervalHours: _monitorIntervalHours,
               )
             : WishItem(
                 id: wishId,
@@ -836,6 +1082,10 @@ class _AddWishSheetBodyState extends State<_AddWishSheetBody> {
                 coolDays: _coolDays,
                 reason: reason,
                 imageUrl: _imageUrl,
+                targetPrice: targetPrice,
+                sourceUrl: _sourceUrl,
+                monitorEnabled: _monitorEnabled,
+                monitorIntervalHours: _monitorIntervalHours,
               ),
       );
       saved = true;
@@ -1156,6 +1406,99 @@ class _AddWishSheetBodyState extends State<_AddWishSheetBody> {
               ),
             ),
           ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _targetPriceCtrl,
+                  onChanged: (v) {
+                    final parsed = parseItemPriceInput(v);
+                    if (parsed.isValid &&
+                        (parsed.value ?? 0) > 0 &&
+                        !_monitorEnabled) {
+                      setState(() => _monitorEnabled = true);
+                    }
+                  },
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  style: TextStyle(fontSize: 14, color: c.ink),
+                  decoration: InputDecoration(
+                    hintText: '心理目标价位 (¥，可选)',
+                    filled: true,
+                    fillColor: c.surfaceSubtle,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide.none,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              ActionChip(
+                label: const Text('-10%'),
+                labelStyle: TextStyle(fontSize: 12, color: c.inkSecondary),
+                backgroundColor: c.surfaceSubtle,
+                side: BorderSide.none,
+                onPressed: () {
+                  final parsed = parseItemPriceInput(_priceCtrl.text);
+                  final base = parsed.value ?? 0;
+                  if (base <= 0) return;
+                  final preset = ((base * 0.9) / 10).round() * 10;
+                  setState(() {
+                    _targetPriceCtrl.text = (preset > 0 ? preset : 1)
+                        .toString();
+                    _monitorEnabled = true;
+                  });
+                },
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '开启价格监控提醒',
+                  style: TextStyle(fontSize: 13, color: c.inkSecondary),
+                ),
+              ),
+              Switch.adaptive(
+                value: _monitorEnabled,
+                onChanged: (v) => setState(() => _monitorEnabled = v),
+              ),
+            ],
+          ),
+          if (_monitorEnabled)
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final entry in const [
+                  (24, '每天巡检'),
+                  (72, '每 3 天'),
+                  (0, '仅手动'),
+                ])
+                  ChoiceChip(
+                    label: Text(entry.$2),
+                    selected: _monitorIntervalHours == entry.$1,
+                    onSelected: (_) =>
+                        setState(() => _monitorIntervalHours = entry.$1),
+                    selectedColor: c.actionBg,
+                    backgroundColor: c.surfaceSubtle,
+                    labelStyle: TextStyle(
+                      fontSize: 12,
+                      color: _monitorIntervalHours == entry.$1
+                          ? c.actionFg
+                          : c.inkSecondary,
+                    ),
+                    side: BorderSide.none,
+                    showCheckmark: false,
+                    visualDensity: VisualDensity.compact,
+                  ),
+              ],
+            ),
           const SizedBox(height: 10),
           TextField(
             controller: _reasonCtrl,

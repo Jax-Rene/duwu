@@ -254,13 +254,21 @@ class NativeBridgeService {
   Future<bool> showTestNotification({
     String title = '渡物 · 轻提醒已就绪',
     String body = '保修到期、心愿冷静期满与耗材保养将按时提醒你。',
+  }) {
+    return showLocalNotification(id: 900001, title: title, body: body);
+  }
+
+  Future<bool> showLocalNotification({
+    required int id,
+    required String title,
+    required String body,
   }) async {
     if (!_isAndroid) return false;
     try {
       final delivered = await _channel.invokeMethod<bool>(
         'showNotificationNow',
         {
-          'id': 900001,
+          'id': id,
           'title': title,
           'body': body,
         },

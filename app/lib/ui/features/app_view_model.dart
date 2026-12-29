@@ -950,6 +950,103 @@ class AppViewModel extends ChangeNotifier {
     notifyListeners();
   }
 
+  void _notifyWishPriceTargetHit(WishItem wish) {
+    final settings = _repo.reminderSettings;
+    if (!settings.enabled || !settings.wishAlerts || !wish.isTargetReached) {
+      return;
+    }
+    NativeBridgeService.instance.showLocalNotification(
+      id: ('price_${wish.id}'.hashCode) & 0x3fffffff,
+      title: '心愿已达心理价位 · ${wish.name}',
+      body:
+          '当前 ¥${wish.currentPrice.toStringAsFixed(0)}（目标 ¥${wish.targetPrice.toStringAsFixed(0)}），'
+          '${wish.isReady() ? '冷静期也已满，可以考虑入手了。' : '建议等冷静期满再决定。'}',
+    );
+  }
+
+  Future<WishItem?> addWishPriceRecord(
+    String wishId, {
+    required double price,
+    String note = '',
+  }) async {
+    final prevHit =
+        wishes.where((w) => w.id == wishId).firstOrNull?.isTargetReached ??
+        false;
+    final updated = await _repo.addWishPriceRecord(
+      wishId,
+      WishPricePoint(
+        id: 'wp_${DateTime.now().microsecondsSinceEpoch}',
+        wishId: wishId,
+        price: price,
+        source: WishPriceSource.manual,
+        note: note.trim(),
+        recordedAt: DateTime.now().toUtc().toIso8601String(),
+      ),
+    );
+    if (updated != null && !prevHit && updated.isTargetReached) {
+      _notifyWishPriceTargetHit(updated);
+    }
+    _pushNativeIntegrations();
+    notifyListeners();
+    return updated;
+  }
+
+  Future<WishItem?> deleteWishPriceRecord(
+    String wishId,
+    String recordId,
+  ) async {
+    final updated = await _repo.deleteWishPriceRecord(wishId, recordId);
+    _pushNativeIntegrations();
+    notifyListeners();
+    return updated;
+  }
+
+  Future<WishItem?> updateWishMonitorConfig(
+    String wishId, {
+    double? targetPrice,
+    bool? monitorEnabled,
+    int? monitorIntervalHours,
+    String? sourceUrl,
+  }) async {
+    final updated = await _repo.updateWishMonitorConfig(
+      wishId,
+      targetPrice: targetPrice,
+      monitorEnabled: monitorEnabled,
+      monitorIntervalHours: monitorIntervalHours,
+      sourceUrl: sourceUrl,
+    );
+    _pushNativeIntegrations();
+    notifyListeners();
+    return updated;
+  }
+
+  Future<WishPriceCheckOutcome> checkWishPrice(String wishId) async {
+    final outcome = await _repo.checkWishPrice(wishId);
+    if (outcome.targetReached) {
+      _notifyWishPriceTargetHit(outcome.wish);
+    }
+    _pushNativeIntegrations();
+    notifyListeners();
+    return outcome;
+  }
+
+  Future<BatchWishPriceCheckOutcome> checkAllWishPrices({
+    bool includeAll = false,
+  }) async {
+    final outcome = await _repo.checkAllWishPrices(includeAll: includeAll);
+    final settings = _repo.reminderSettings;
+    if (outcome.hitCount > 0 && settings.enabled && settings.wishAlerts) {
+      NativeBridgeService.instance.showLocalNotification(
+        id: 900102,
+        title: '心愿价格巡检 · ${outcome.hitCount} 件已达心理价位',
+        body: '共巡检 ${outcome.checkedCount} 件，打开渡物心愿单查看走势详情。',
+      );
+    }
+    _pushNativeIntegrations();
+    notifyListeners();
+    return outcome;
+  }
+
   Future<void> abandonWish(String wishId) async {
     await _repo.abandonWish(wishId);
     _pushNativeIntegrations();

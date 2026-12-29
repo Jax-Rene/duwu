@@ -552,6 +552,78 @@ class ApiClient {
     }
   }
 
+  Future<WishItem> addWishPriceRecord(
+    ServerConfig cfg,
+    String wishId,
+    WishPricePoint point,
+  ) async {
+    final res = await _client
+        .post(
+          _endpoint(cfg, '/api/v1/wishes/$wishId/price-records'),
+          headers: _headers(cfg),
+          body: jsonEncode(point.toJson()),
+        )
+        .timeout(_timeout);
+    _ensureOk(res);
+    return sanitizeUntrustedWishItem(
+      WishItem.fromJson(jsonDecode(res.body) as Map<String, dynamic>),
+    );
+  }
+
+  Future<WishItem> deleteWishPriceRecord(
+    ServerConfig cfg,
+    String wishId,
+    String recordId,
+  ) async {
+    final res = await _client
+        .delete(
+          _endpoint(cfg, '/api/v1/wishes/$wishId/price-records/$recordId'),
+          headers: _headers(cfg, jsonBody: false),
+        )
+        .timeout(_timeout);
+    _ensureOk(res);
+    return sanitizeUntrustedWishItem(
+      WishItem.fromJson(jsonDecode(res.body) as Map<String, dynamic>),
+    );
+  }
+
+  Future<WishPriceCheckOutcome> checkWishPrice(
+    ServerConfig cfg,
+    String wishId, {
+    Map<String, dynamic>? pageContext,
+  }) async {
+    final res = await _client
+        .post(
+          _endpoint(cfg, '/api/v1/wishes/$wishId/price-check'),
+          headers: _headers(cfg),
+          body: jsonEncode({
+            if (pageContext != null && pageContext.isNotEmpty)
+              'pageContext': pageContext,
+          }),
+        )
+        .timeout(const Duration(seconds: 45));
+    _ensureOk(res);
+    return WishPriceCheckOutcome.fromJson(
+      jsonDecode(res.body) as Map<String, dynamic>,
+    );
+  }
+
+  Future<BatchWishPriceCheckOutcome> checkAllWishPrices(
+    ServerConfig cfg, {
+    bool includeAll = false,
+  }) async {
+    final path = includeAll
+        ? '/api/v1/wishes/price-check-all?all=1'
+        : '/api/v1/wishes/price-check-all';
+    final res = await _client
+        .post(_endpoint(cfg, path), headers: _headers(cfg, jsonBody: false))
+        .timeout(const Duration(seconds: 120));
+    _ensureOk(res);
+    return BatchWishPriceCheckOutcome.fromJson(
+      jsonDecode(res.body) as Map<String, dynamic>,
+    );
+  }
+
   Future<http.Response> _sendImageMultipart(
     ServerConfig cfg,
     String path,
@@ -815,5 +887,71 @@ class ApiClient {
         uri: res.request?.url,
       );
     }
+  }
+}
+
+class WishPriceCheckOutcome {
+  const WishPriceCheckOutcome({
+    required this.wish,
+    required this.price,
+    required this.source,
+    required this.status,
+    required this.message,
+    this.note = '',
+    this.blocked = false,
+    this.targetReached = false,
+  });
+
+  final WishItem wish;
+  final double price;
+  final String source;
+  final String status;
+  final String message;
+  final String note;
+  final bool blocked;
+  final bool targetReached;
+
+  factory WishPriceCheckOutcome.fromJson(Map<String, dynamic> json) {
+    final res = json['result'] as Map<String, dynamic>? ?? const {};
+    return WishPriceCheckOutcome(
+      wish: sanitizeUntrustedWishItem(
+        WishItem.fromJson(json['wish'] as Map<String, dynamic>? ?? const {}),
+      ),
+      price: (res['price'] as num?)?.toDouble() ?? 0,
+      source: res['source'] as String? ?? '',
+      status: res['status'] as String? ?? '',
+      message: res['message'] as String? ?? '',
+      note: res['note'] as String? ?? '',
+      blocked: res['blocked'] as bool? ?? false,
+      targetReached: json['targetReached'] as bool? ?? false,
+    );
+  }
+}
+
+class BatchWishPriceCheckOutcome {
+  const BatchWishPriceCheckOutcome({
+    required this.checkedCount,
+    required this.updatedCount,
+    required this.hitCount,
+    required this.wishes,
+  });
+
+  final int checkedCount;
+  final int updatedCount;
+  final int hitCount;
+  final List<WishItem> wishes;
+
+  factory BatchWishPriceCheckOutcome.fromJson(Map<String, dynamic> json) {
+    final rawWishes = json['wishes'] as List<dynamic>? ?? const [];
+    return BatchWishPriceCheckOutcome(
+      checkedCount: (json['checkedCount'] as num?)?.toInt() ?? 0,
+      updatedCount: (json['updatedCount'] as num?)?.toInt() ?? 0,
+      hitCount: (json['hitCount'] as num?)?.toInt() ?? 0,
+      wishes: rawWishes
+          .whereType<Map<String, dynamic>>()
+          .map(WishItem.fromJson)
+          .map(sanitizeUntrustedWishItem)
+          .toList(),
+    );
   }
 }

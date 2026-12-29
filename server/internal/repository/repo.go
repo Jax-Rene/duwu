@@ -492,7 +492,9 @@ func (s *Store) MoveItems(ctx context.Context, itemIDs []string, targetRoom, tar
 
 func (s *Store) ListWishes(ctx context.Context) ([]model.WishItem, []model.WishItem, float64, int, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, name, brand, category, price, created_date, cool_days, reason, image_url, status, updated_at
+		SELECT id, name, brand, category, price, target_price, source_url,
+		       monitor_enabled, monitor_interval_hours, last_checked_at, last_check_status, last_check_message,
+		       created_date, cool_days, reason, image_url, status, updated_at
 		FROM wishes
 		ORDER BY created_date DESC, updated_at DESC
 	`)
@@ -501,21 +503,60 @@ func (s *Store) ListWishes(ctx context.Context) ([]model.WishItem, []model.WishI
 	}
 	defer rows.Close()
 
+	all := make([]model.WishItem, 0)
+	byID := make(map[string]int)
+
+	for rows.Next() {
+		var w model.WishItem
+		var monitorInt int
+		var updatedStr string
+		if err := rows.Scan(
+			&w.ID, &w.Name, &w.Brand, &w.Category, &w.Price,
+			&w.TargetPrice, &w.SourceURL,
+			&monitorInt, &w.MonitorIntervalHours, &w.LastCheckedAt, &w.LastCheckStatus, &w.LastCheckMessage,
+			&w.CreatedDate, &w.CoolDays, &w.Reason, &w.ImageURL, &w.Status, &updatedStr,
+		); err != nil {
+			return nil, nil, 0, 0, err
+		}
+		w.MonitorEnabled = monitorInt != 0
+		w.UpdatedAt, _ = time.Parse(time.RFC3339, updatedStr)
+		w.PriceHistory = make([]model.WishPricePoint, 0)
+		byID[w.ID] = len(all)
+		all = append(all, w)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, 0, 0, err
+	}
+
+	recRows, err := s.db.QueryContext(ctx, `
+		SELECT id, wish_id, price, source, note, recorded_at
+		FROM wish_price_records
+		ORDER BY recorded_at ASC, id ASC
+	`)
+	if err != nil {
+		return nil, nil, 0, 0, err
+	}
+	defer recRows.Close()
+
+	for recRows.Next() {
+		var pt model.WishPricePoint
+		if err := recRows.Scan(&pt.ID, &pt.WishID, &pt.Price, &pt.Source, &pt.Note, &pt.RecordedAt); err != nil {
+			return nil, nil, 0, 0, err
+		}
+		if idx, ok := byID[pt.WishID]; ok {
+			all[idx].PriceHistory = append(all[idx].PriceHistory, pt)
+		}
+	}
+	if err := recRows.Err(); err != nil {
+		return nil, nil, 0, 0, err
+	}
+
 	waiting := make([]model.WishItem, 0)
 	archived := make([]model.WishItem, 0)
 	var savedAmount float64
 	var resistedCount int
 
-	for rows.Next() {
-		var w model.WishItem
-		var updatedStr string
-		if err := rows.Scan(
-			&w.ID, &w.Name, &w.Brand, &w.Category, &w.Price,
-			&w.CreatedDate, &w.CoolDays, &w.Reason, &w.ImageURL, &w.Status, &updatedStr,
-		); err != nil {
-			return nil, nil, 0, 0, err
-		}
-		w.UpdatedAt, _ = time.Parse(time.RFC3339, updatedStr)
+	for _, w := range all {
 		switch w.Status {
 		case model.WishAbandoned:
 			savedAmount += w.Price
@@ -527,7 +568,52 @@ func (s *Store) ListWishes(ctx context.Context) ([]model.WishItem, []model.WishI
 			waiting = append(waiting, w)
 		}
 	}
-	return waiting, archived, savedAmount, resistedCount, rows.Err()
+	return waiting, archived, savedAmount, resistedCount, nil
+}
+
+func (s *Store) GetWish(ctx context.Context, id string) (model.WishItem, error) {
+	var w model.WishItem
+	var monitorInt int
+	var updatedStr string
+	err := s.db.QueryRowContext(ctx, `
+		SELECT id, name, brand, category, price, target_price, source_url,
+		       monitor_enabled, monitor_interval_hours, last_checked_at, last_check_status, last_check_message,
+		       created_date, cool_days, reason, image_url, status, updated_at
+		FROM wishes WHERE id = ?
+	`, id).Scan(
+		&w.ID, &w.Name, &w.Brand, &w.Category, &w.Price,
+		&w.TargetPrice, &w.SourceURL,
+		&monitorInt, &w.MonitorIntervalHours, &w.LastCheckedAt, &w.LastCheckStatus, &w.LastCheckMessage,
+		&w.CreatedDate, &w.CoolDays, &w.Reason, &w.ImageURL, &w.Status, &updatedStr,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return model.WishItem{}, ErrNotFound
+	}
+	if err != nil {
+		return model.WishItem{}, err
+	}
+	w.MonitorEnabled = monitorInt != 0
+	w.UpdatedAt, _ = time.Parse(time.RFC3339, updatedStr)
+	w.PriceHistory = make([]model.WishPricePoint, 0)
+
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, wish_id, price, source, note, recorded_at
+		FROM wish_price_records
+		WHERE wish_id = ?
+		ORDER BY recorded_at ASC, id ASC
+	`, id)
+	if err != nil {
+		return model.WishItem{}, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var pt model.WishPricePoint
+		if err := rows.Scan(&pt.ID, &pt.WishID, &pt.Price, &pt.Source, &pt.Note, &pt.RecordedAt); err != nil {
+			return model.WishItem{}, err
+		}
+		w.PriceHistory = append(w.PriceHistory, pt)
+	}
+	return w, rows.Err()
 }
 
 func upsertWishTx(ctx context.Context, exec sqlExecer, w model.WishItem, insertOnly bool) (model.WishItem, error) {
@@ -547,17 +633,30 @@ func upsertWishTx(ctx context.Context, exec sqlExecer, w model.WishItem, insertO
 	if w.Category == "" {
 		w.Category = "数码"
 	}
+	if w.MonitorIntervalHours < 0 {
+		w.MonitorIntervalHours = 0
+	}
 	w.UpdatedAt = now
 
 	const insertSQL = `
-		INSERT INTO wishes (id, name, brand, category, price, created_date, cool_days, reason, image_url, status, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+		INSERT INTO wishes (
+			id, name, brand, category, price, target_price, source_url,
+			monitor_enabled, monitor_interval_hours, last_checked_at, last_check_status, last_check_message,
+			created_date, cool_days, reason, image_url, status, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	query := insertSQL + `
 		ON CONFLICT(id) DO UPDATE SET
 			name=excluded.name,
 			brand=excluded.brand,
 			category=excluded.category,
 			price=excluded.price,
+			target_price=excluded.target_price,
+			source_url=excluded.source_url,
+			monitor_enabled=excluded.monitor_enabled,
+			monitor_interval_hours=excluded.monitor_interval_hours,
+			last_checked_at=excluded.last_checked_at,
+			last_check_status=excluded.last_check_status,
+			last_check_message=excluded.last_check_message,
 			created_date=excluded.created_date,
 			cool_days=excluded.cool_days,
 			reason=excluded.reason,
@@ -569,8 +668,9 @@ func upsertWishTx(ctx context.Context, exec sqlExecer, w model.WishItem, insertO
 	}
 
 	res, err := exec.ExecContext(ctx, query,
-		w.ID, w.Name, w.Brand, w.Category, w.Price, w.CreatedDate,
-		w.CoolDays, w.Reason, w.ImageURL, string(w.Status), w.UpdatedAt.Format(time.RFC3339),
+		w.ID, w.Name, w.Brand, w.Category, w.Price, w.TargetPrice, strings.TrimSpace(w.SourceURL),
+		boolToInt(w.MonitorEnabled), w.MonitorIntervalHours, w.LastCheckedAt, w.LastCheckStatus, w.LastCheckMessage,
+		w.CreatedDate, w.CoolDays, w.Reason, w.ImageURL, string(w.Status), w.UpdatedAt.Format(time.RFC3339),
 	)
 	if err != nil {
 		return model.WishItem{}, err
@@ -578,11 +678,162 @@ func upsertWishTx(ctx context.Context, exec sqlExecer, w model.WishItem, insertO
 	if err := checkInserted(res, insertOnly, "wish", w.ID); err != nil {
 		return model.WishItem{}, err
 	}
+
+	if w.PriceHistory != nil {
+		if !insertOnly {
+			if _, err := exec.ExecContext(ctx, `DELETE FROM wish_price_records WHERE wish_id = ?`, w.ID); err != nil {
+				return model.WishItem{}, err
+			}
+		}
+		recQuery := `INSERT INTO wish_price_records (id, wish_id, price, source, note, recorded_at) VALUES (?, ?, ?, ?, ?, ?)`
+		if insertOnly {
+			recQuery += ` ON CONFLICT(id) DO NOTHING`
+		}
+		for i := range w.PriceHistory {
+			pt := w.PriceHistory[i]
+			if pt.ID == "" {
+				pt.ID = newID("wp")
+			}
+			pt.WishID = w.ID
+			if strings.TrimSpace(pt.Source) == "" {
+				pt.Source = "manual"
+			}
+			if strings.TrimSpace(pt.RecordedAt) == "" {
+				pt.RecordedAt = now.Format(time.RFC3339)
+			}
+			recRes, err := exec.ExecContext(ctx, recQuery, pt.ID, pt.WishID, pt.Price, pt.Source, pt.Note, pt.RecordedAt)
+			if err != nil {
+				return model.WishItem{}, err
+			}
+			if err := checkInserted(recRes, insertOnly, "wish_price_record", pt.ID); err != nil {
+				return model.WishItem{}, err
+			}
+		}
+	}
 	return w, nil
 }
 
 func (s *Store) UpsertWish(ctx context.Context, w model.WishItem) (model.WishItem, error) {
-	return upsertWishTx(ctx, s.db, w, false)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return model.WishItem{}, err
+	}
+	defer tx.Rollback()
+
+	saved, err := upsertWishTx(ctx, tx, w, false)
+	if err != nil {
+		return model.WishItem{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return model.WishItem{}, err
+	}
+	return s.GetWish(ctx, saved.ID)
+}
+
+func (s *Store) AddWishPriceRecord(ctx context.Context, wishID string, pt model.WishPricePoint, checkStatus, checkMessage string) (model.WishItem, error) {
+	w, err := s.GetWish(ctx, wishID)
+	if err != nil {
+		return model.WishItem{}, err
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	if pt.ID == "" {
+		pt.ID = newID("wp")
+	}
+	pt.WishID = wishID
+	if strings.TrimSpace(pt.Source) == "" {
+		pt.Source = "manual"
+	}
+	if strings.TrimSpace(pt.RecordedAt) == "" {
+		pt.RecordedAt = now
+	}
+	if checkStatus == "" {
+		checkStatus = "ok"
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return model.WishItem{}, err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO wish_price_records (id, wish_id, price, source, note, recorded_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET price=excluded.price, source=excluded.source, note=excluded.note, recorded_at=excluded.recorded_at
+	`, pt.ID, pt.WishID, pt.Price, pt.Source, pt.Note, pt.RecordedAt); err != nil {
+		return model.WishItem{}, err
+	}
+
+	nextPrice := w.Price
+	if pt.Price > 0 {
+		nextPrice = pt.Price
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE wishes
+		SET price = ?, last_checked_at = ?, last_check_status = ?, last_check_message = ?, updated_at = ?
+		WHERE id = ?
+	`, nextPrice, pt.RecordedAt, checkStatus, checkMessage, now, wishID); err != nil {
+		return model.WishItem{}, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return model.WishItem{}, err
+	}
+	return s.GetWish(ctx, wishID)
+}
+
+func (s *Store) UpdateWishCheckMeta(ctx context.Context, wishID, checkedAt, status, message string) (model.WishItem, error) {
+	now := time.Now().UTC().Format(time.RFC3339)
+	if strings.TrimSpace(checkedAt) == "" {
+		checkedAt = now
+	}
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE wishes
+		SET last_checked_at = ?, last_check_status = ?, last_check_message = ?, updated_at = ?
+		WHERE id = ?
+	`, checkedAt, status, message, now, wishID)
+	if err != nil {
+		return model.WishItem{}, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return model.WishItem{}, ErrNotFound
+	}
+	return s.GetWish(ctx, wishID)
+}
+
+func (s *Store) DeleteWishPriceRecord(ctx context.Context, wishID, recordID string) (model.WishItem, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return model.WishItem{}, err
+	}
+	defer tx.Rollback()
+
+	res, err := tx.ExecContext(ctx, `DELETE FROM wish_price_records WHERE id = ? AND wish_id = ?`, recordID, wishID)
+	if err != nil {
+		return model.WishItem{}, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return model.WishItem{}, ErrNotFound
+	}
+
+	var latestPrice sql.NullFloat64
+	_ = tx.QueryRowContext(ctx, `
+		SELECT price FROM wish_price_records WHERE wish_id = ? ORDER BY recorded_at DESC, id DESC LIMIT 1
+	`, wishID).Scan(&latestPrice)
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	if latestPrice.Valid {
+		_, err = tx.ExecContext(ctx, `UPDATE wishes SET price = ?, updated_at = ? WHERE id = ?`, latestPrice.Float64, now, wishID)
+	} else {
+		_, err = tx.ExecContext(ctx, `UPDATE wishes SET updated_at = ? WHERE id = ?`, now, wishID)
+	}
+	if err != nil {
+		return model.WishItem{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return model.WishItem{}, err
+	}
+	return s.GetWish(ctx, wishID)
 }
 
 func (s *Store) UpdateWishStatus(ctx context.Context, id string, status model.WishStatus) error {

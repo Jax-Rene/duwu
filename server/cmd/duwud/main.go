@@ -43,6 +43,23 @@ func main() {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
+	monitorCtx, cancelMonitor := context.WithCancel(context.Background())
+	if cfg.PriceCheckTick > 0 {
+		go func() {
+			log.Printf("[price-monitor] enabled tick=%s", cfg.PriceCheckTick)
+			ticker := time.NewTicker(cfg.PriceCheckTick)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-monitorCtx.Done():
+					return
+				case <-ticker.C:
+					handler.RunScheduledWishPriceChecks(monitorCtx)
+				}
+			}
+		}()
+	}
+
 	go func() {
 		log.Printf("duwud listening on %s (db=%s, uploads=%s)", cfg.Addr, cfg.DBPath, cfg.UploadDir)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -54,6 +71,7 @@ func main() {
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 	<-stop
 
+	cancelMonitor()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(ctx)

@@ -70,12 +70,27 @@ func setupIntegrityHandler(t *testing.T) (*Handler, *repository.Store, *sql.DB, 
 		brand TEXT NOT NULL DEFAULT '',
 		category TEXT NOT NULL DEFAULT '',
 		price REAL NOT NULL DEFAULT 0,
+		target_price REAL NOT NULL DEFAULT 0,
+		source_url TEXT NOT NULL DEFAULT '',
+		monitor_enabled INTEGER NOT NULL DEFAULT 0,
+		monitor_interval_hours INTEGER NOT NULL DEFAULT 24,
+		last_checked_at TEXT NOT NULL DEFAULT '',
+		last_check_status TEXT NOT NULL DEFAULT '',
+		last_check_message TEXT NOT NULL DEFAULT '',
 		created_date TEXT NOT NULL DEFAULT '',
 		cool_days INTEGER NOT NULL DEFAULT 14,
 		reason TEXT NOT NULL DEFAULT '',
 		image_url TEXT NOT NULL DEFAULT '',
 		status TEXT NOT NULL DEFAULT 'waiting',
 		updated_at TEXT NOT NULL DEFAULT ''
+	);
+	CREATE TABLE wish_price_records (
+		id TEXT PRIMARY KEY,
+		wish_id TEXT NOT NULL,
+		price REAL NOT NULL DEFAULT 0,
+		source TEXT NOT NULL DEFAULT 'manual',
+		note TEXT NOT NULL DEFAULT '',
+		recorded_at TEXT NOT NULL DEFAULT ''
 	);`
 	if _, err := conn.Exec(schema); err != nil {
 		t.Fatalf("init schema: %v", err)

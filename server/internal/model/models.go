@@ -53,18 +53,35 @@ type AssetItem struct {
 	UpdatedAt          time.Time   `json:"updatedAt"`
 }
 
+type WishPricePoint struct {
+	ID         string  `json:"id"`
+	WishID     string  `json:"wishId"`
+	Price      float64 `json:"price"`
+	Source     string  `json:"source"` // "initial" | "direct" | "webview" | "ai" | "manual"
+	Note       string  `json:"note,omitempty"`
+	RecordedAt string  `json:"recordedAt"` // RFC3339 UTC timestamp
+}
+
 type WishItem struct {
-	ID          string     `json:"id"`
-	Name        string     `json:"name"`
-	Brand       string     `json:"brand"`
-	Category    string     `json:"category"`
-	Price       float64    `json:"price"`
-	CreatedDate string     `json:"createdDate"` // YYYY-MM-DD
-	CoolDays    int        `json:"coolDays"`
-	Reason      string     `json:"reason"`
-	ImageURL    string     `json:"imageUrl,omitempty"`
-	Status      WishStatus `json:"status"`
-	UpdatedAt   time.Time  `json:"updatedAt"`
+	ID                   string           `json:"id"`
+	Name                 string           `json:"name"`
+	Brand                string           `json:"brand"`
+	Category             string           `json:"category"`
+	Price                float64          `json:"price"`
+	TargetPrice          float64          `json:"targetPrice,omitempty"`
+	SourceURL            string           `json:"sourceUrl,omitempty"`
+	MonitorEnabled       bool             `json:"monitorEnabled,omitempty"`
+	MonitorIntervalHours int              `json:"monitorIntervalHours,omitempty"`
+	LastCheckedAt        string           `json:"lastCheckedAt,omitempty"`
+	LastCheckStatus      string           `json:"lastCheckStatus,omitempty"` // "" | "ok" | "ai_fallback" | "blocked" | "error"
+	LastCheckMessage     string           `json:"lastCheckMessage,omitempty"`
+	PriceHistory         []WishPricePoint `json:"priceHistory,omitempty"`
+	CreatedDate          string           `json:"createdDate"` // YYYY-MM-DD
+	CoolDays             int              `json:"coolDays"`
+	Reason               string           `json:"reason"`
+	ImageURL             string           `json:"imageUrl,omitempty"`
+	Status               WishStatus       `json:"status"`
+	UpdatedAt            time.Time        `json:"updatedAt"`
 }
 
 type Snapshot struct {

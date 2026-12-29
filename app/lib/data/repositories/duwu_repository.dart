@@ -2124,9 +2124,25 @@ class DuwuRepository {
     _ensureCanMutate();
     final hasLocal = isLocalFileMediaUrl(wish.imageUrl);
     await _runWithLocalMediaGuard(hasLocal, () async {
-      final effectiveWish = hasLocal
+      final baseWish = hasLocal
           ? await mediaStore.persistWishMedia(wish)
           : wish;
+      final exists = _snapshot.wishes.any((w) => w.id == baseWish.id);
+      final effectiveWish =
+          (!exists && baseWish.price > 0 && baseWish.priceHistory.isEmpty)
+          ? baseWish.copyWith(
+              priceHistory: [
+                WishPricePoint(
+                  id: 'wp_${DateTime.now().millisecondsSinceEpoch}',
+                  wishId: baseWish.id,
+                  price: baseWish.price,
+                  source: WishPriceSource.initial,
+                  note: '首次记录',
+                  recordedAt: DateTime.now().toUtc().toIso8601String(),
+                ),
+              ],
+            )
+          : baseWish;
       await _commitLocalMutation((current) {
         final wishes = List<WishItem>.from(current.wishes);
         final idx = wishes.indexWhere((w) => w.id == effectiveWish.id);
@@ -2141,6 +2157,172 @@ class DuwuRepository {
         );
       });
     });
+  }
+
+  Future<WishItem?> addWishPriceRecord(
+    String wishId,
+    WishPricePoint point,
+  ) async {
+    WishItem? updatedWish;
+    await _commitLocalMutation((current) {
+      final idx = current.wishes.indexWhere((w) => w.id == wishId);
+      if (idx < 0) return null;
+      final target = current.wishes[idx];
+      final normalized = point.copyWith(
+        id: point.id.isEmpty
+            ? 'wp_${DateTime.now().microsecondsSinceEpoch}'
+            : point.id,
+        wishId: wishId,
+        recordedAt: point.recordedAt.isEmpty
+            ? DateTime.now().toUtc().toIso8601String()
+            : point.recordedAt,
+      );
+      final nextHistory = List<WishPricePoint>.from(target.priceHistory);
+      if (nextHistory.isEmpty && target.price > 0) {
+        nextHistory.add(
+          WishPricePoint(
+            id: 'wp_init_${target.id}',
+            wishId: wishId,
+            price: target.price,
+            source: WishPriceSource.initial,
+            note: '首次记录',
+            recordedAt: '${target.createdDate}T00:00:00Z',
+          ),
+        );
+      }
+      nextHistory.add(normalized);
+      updatedWish = target.copyWith(
+        price: normalized.price > 0 ? normalized.price : target.price,
+        priceHistory: nextHistory,
+        lastCheckedAt: normalized.recordedAt,
+        lastCheckStatus: 'ok',
+        lastCheckMessage: normalized.note.isNotEmpty
+            ? normalized.note
+            : '已手动记录报价',
+      );
+      final wishes = List<WishItem>.from(current.wishes);
+      wishes[idx] = updatedWish!;
+      return (
+        snapshot: _copySnapshotFrom(current, wishes: wishes),
+        ops: [_createOp('upsertWish', updatedWish!.toJson())],
+      );
+    });
+    return updatedWish;
+  }
+
+  Future<WishItem?> deleteWishPriceRecord(
+    String wishId,
+    String recordId,
+  ) async {
+    WishItem? updatedWish;
+    await _commitLocalMutation((current) {
+      final idx = current.wishes.indexWhere((w) => w.id == wishId);
+      if (idx < 0) return null;
+      final target = current.wishes[idx];
+      final nextHistory = target.priceHistory
+          .where((p) => p.id != recordId)
+          .toList();
+      if (nextHistory.length == target.priceHistory.length) return null;
+      final nextPrice = nextHistory.isNotEmpty
+          ? nextHistory.last.price
+          : target.price;
+      updatedWish = target.copyWith(
+        price: nextPrice,
+        priceHistory: nextHistory,
+      );
+      final wishes = List<WishItem>.from(current.wishes);
+      wishes[idx] = updatedWish!;
+      return (
+        snapshot: _copySnapshotFrom(current, wishes: wishes),
+        ops: [_createOp('upsertWish', updatedWish!.toJson())],
+      );
+    });
+    return updatedWish;
+  }
+
+  Future<WishItem?> updateWishMonitorConfig(
+    String wishId, {
+    double? targetPrice,
+    bool? monitorEnabled,
+    int? monitorIntervalHours,
+    String? sourceUrl,
+  }) async {
+    WishItem? updatedWish;
+    await _commitLocalMutation((current) {
+      final idx = current.wishes.indexWhere((w) => w.id == wishId);
+      if (idx < 0) return null;
+      final target = current.wishes[idx];
+      updatedWish = target.copyWith(
+        targetPrice: targetPrice ?? target.targetPrice,
+        monitorEnabled: monitorEnabled ?? target.monitorEnabled,
+        monitorIntervalHours:
+            monitorIntervalHours ?? target.monitorIntervalHours,
+        sourceUrl: sourceUrl ?? target.sourceUrl,
+      );
+      final wishes = List<WishItem>.from(current.wishes);
+      wishes[idx] = updatedWish!;
+      return (
+        snapshot: _copySnapshotFrom(current, wishes: wishes),
+        ops: [_createOp('upsertWish', updatedWish!.toJson())],
+      );
+    });
+    return updatedWish;
+  }
+
+  Future<WishPriceCheckOutcome> checkWishPrice(String wishId) async {
+    if (!_serverConfig.isConfigured) {
+      throw const HttpException('请先绑定个人服务器后再自动查价，离线时可手动记一笔报价');
+    }
+    final target = _snapshot.wishes.where((w) => w.id == wishId).firstOrNull;
+    if (target == null) {
+      throw const HttpException('未找到该心愿记录');
+    }
+    Map<String, dynamic>? pageContext;
+    final url = target.effectiveSourceUrl;
+    if (url.isNotEmpty) {
+      final snap = await NativeBridgeService.instance.fetchWebPageSnapshot(url);
+      if (snap != null && snap.hasAnySignal) {
+        pageContext = snap.toJson();
+      }
+    }
+    final outcome = await apiClient.checkWishPrice(
+      _serverConfig,
+      wishId,
+      pageContext: pageContext,
+    );
+    await _runSerializedLocalWrite(() async {
+      final wishes = _snapshot.wishes
+          .map((w) => w.id == outcome.wish.id ? outcome.wish : w)
+          .toList();
+      final next = _copySnapshotFrom(_snapshot, wishes: wishes);
+      await storage.saveSnapshot(next);
+      _snapshot = next;
+    });
+    return outcome;
+  }
+
+  Future<BatchWishPriceCheckOutcome> checkAllWishPrices({
+    bool includeAll = false,
+  }) async {
+    if (!_serverConfig.isConfigured) {
+      throw const HttpException('请先绑定个人服务器后再一键巡检价格');
+    }
+    final outcome = await apiClient.checkAllWishPrices(
+      _serverConfig,
+      includeAll: includeAll,
+    );
+    if (outcome.wishes.isNotEmpty) {
+      final byId = {for (final w in outcome.wishes) w.id: w};
+      await _runSerializedLocalWrite(() async {
+        final wishes = _snapshot.wishes
+            .map((w) => byId[w.id] ?? w)
+            .toList();
+        final next = _copySnapshotFrom(_snapshot, wishes: wishes);
+        await storage.saveSnapshot(next);
+        _snapshot = next;
+      });
+    }
+    return outcome;
   }
 
   Future<void> abandonWish(String wishId) {

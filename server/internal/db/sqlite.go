@@ -58,6 +58,13 @@ CREATE TABLE IF NOT EXISTS wishes (
 	brand TEXT NOT NULL DEFAULT '',
 	category TEXT NOT NULL DEFAULT '数码',
 	price REAL NOT NULL DEFAULT 0,
+	target_price REAL NOT NULL DEFAULT 0,
+	source_url TEXT NOT NULL DEFAULT '',
+	monitor_enabled INTEGER NOT NULL DEFAULT 0,
+	monitor_interval_hours INTEGER NOT NULL DEFAULT 24,
+	last_checked_at TEXT NOT NULL DEFAULT '',
+	last_check_status TEXT NOT NULL DEFAULT '',
+	last_check_message TEXT NOT NULL DEFAULT '',
 	created_date TEXT NOT NULL,
 	cool_days INTEGER NOT NULL DEFAULT 14,
 	reason TEXT NOT NULL DEFAULT '',
@@ -65,6 +72,18 @@ CREATE TABLE IF NOT EXISTS wishes (
 	status TEXT NOT NULL DEFAULT 'waiting',
 	updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS wish_price_records (
+	id TEXT PRIMARY KEY,
+	wish_id TEXT NOT NULL,
+	price REAL NOT NULL DEFAULT 0,
+	source TEXT NOT NULL DEFAULT 'manual',
+	note TEXT NOT NULL DEFAULT '',
+	recorded_at TEXT NOT NULL,
+	FOREIGN KEY(wish_id) REFERENCES wishes(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_wish_price_records_wish_id ON wish_price_records(wish_id);
 `
 
 func Open(dbPath string) (*sql.DB, error) {
@@ -109,6 +128,13 @@ func migrateSchema(conn *sql.DB) error {
 		{"items", "maintenance_days", `ALTER TABLE items ADD COLUMN maintenance_days INTEGER NOT NULL DEFAULT 0`},
 		{"items", "last_maintained_date", `ALTER TABLE items ADD COLUMN last_maintained_date TEXT NOT NULL DEFAULT ''`},
 		{"items", "hidden", `ALTER TABLE items ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0`},
+		{"wishes", "target_price", `ALTER TABLE wishes ADD COLUMN target_price REAL NOT NULL DEFAULT 0`},
+		{"wishes", "source_url", `ALTER TABLE wishes ADD COLUMN source_url TEXT NOT NULL DEFAULT ''`},
+		{"wishes", "monitor_enabled", `ALTER TABLE wishes ADD COLUMN monitor_enabled INTEGER NOT NULL DEFAULT 0`},
+		{"wishes", "monitor_interval_hours", `ALTER TABLE wishes ADD COLUMN monitor_interval_hours INTEGER NOT NULL DEFAULT 24`},
+		{"wishes", "last_checked_at", `ALTER TABLE wishes ADD COLUMN last_checked_at TEXT NOT NULL DEFAULT ''`},
+		{"wishes", "last_check_status", `ALTER TABLE wishes ADD COLUMN last_check_status TEXT NOT NULL DEFAULT ''`},
+		{"wishes", "last_check_message", `ALTER TABLE wishes ADD COLUMN last_check_message TEXT NOT NULL DEFAULT ''`},
 	}
 
 	for _, m := range migrations {

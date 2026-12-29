@@ -1,5 +1,7 @@
 import 'item.dart';
 
+final _reWishFirstUrl = RegExp(r'https?://[^\s\u4e00-\u9fff「」【】<>"]+');
+
 enum WishStatus {
   waiting('waiting'),
   bought('bought'),
@@ -16,6 +18,93 @@ enum WishStatus {
   }
 }
 
+enum WishPriceSource {
+  initial('initial', '首次记录'),
+  direct('direct', '链接直抓'),
+  webview('webview', '页面抓价'),
+  ai('ai', 'AI 参考价'),
+  manual('manual', '手动记价');
+
+  const WishPriceSource(this.value, this.label);
+  final String value;
+  final String label;
+
+  static WishPriceSource fromString(String? v) {
+    return WishPriceSource.values.firstWhere(
+      (e) => e.value == v,
+      orElse: () => WishPriceSource.manual,
+    );
+  }
+}
+
+class WishPricePoint {
+  const WishPricePoint({
+    required this.id,
+    required this.wishId,
+    required this.price,
+    this.source = WishPriceSource.manual,
+    this.note = '',
+    required this.recordedAt,
+  });
+
+  final String id;
+  final String wishId;
+  final double price;
+  final WishPriceSource source;
+  final String note;
+  final String recordedAt; // RFC3339 or ISO-8601 UTC timestamp
+
+  String get shortDateLabel {
+    final dt = DateTime.tryParse(recordedAt)?.toLocal();
+    if (dt == null) {
+      return recordedAt.length >= 10
+          ? recordedAt.substring(5, 10)
+          : recordedAt;
+    }
+    final m = dt.month.toString().padLeft(2, '0');
+    final d = dt.day.toString().padLeft(2, '0');
+    return '$m-$d';
+  }
+
+  WishPricePoint copyWith({
+    String? id,
+    String? wishId,
+    double? price,
+    WishPriceSource? source,
+    String? note,
+    String? recordedAt,
+  }) {
+    return WishPricePoint(
+      id: id ?? this.id,
+      wishId: wishId ?? this.wishId,
+      price: price ?? this.price,
+      source: source ?? this.source,
+      note: note ?? this.note,
+      recordedAt: recordedAt ?? this.recordedAt,
+    );
+  }
+
+  factory WishPricePoint.fromJson(Map<String, dynamic> json) {
+    return WishPricePoint(
+      id: json['id'] as String? ?? '',
+      wishId: json['wishId'] as String? ?? '',
+      price: (json['price'] as num?)?.toDouble() ?? 0,
+      source: WishPriceSource.fromString(json['source'] as String?),
+      note: json['note'] as String? ?? '',
+      recordedAt: json['recordedAt'] as String? ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'wishId': wishId,
+    'price': price,
+    'source': source.value,
+    if (note.isNotEmpty) 'note': note,
+    'recordedAt': recordedAt,
+  };
+}
+
 class WishItem {
   const WishItem({
     required this.id,
@@ -28,6 +117,14 @@ class WishItem {
     this.reason = '',
     this.imageUrl = '',
     this.status = WishStatus.waiting,
+    this.targetPrice = 0,
+    this.sourceUrl = '',
+    this.monitorEnabled = false,
+    this.monitorIntervalHours = 24,
+    this.lastCheckedAt = '',
+    this.lastCheckStatus = '',
+    this.lastCheckMessage = '',
+    this.priceHistory = const [],
   });
 
   final String id;
@@ -40,6 +137,14 @@ class WishItem {
   final String reason;
   final String imageUrl;
   final WishStatus status;
+  final double targetPrice;
+  final String sourceUrl;
+  final bool monitorEnabled;
+  final int monitorIntervalHours;
+  final String lastCheckedAt;
+  final String lastCheckStatus; // "" | "ok" | "ai_fallback" | "blocked" | "error"
+  final String lastCheckMessage;
+  final List<WishPricePoint> priceHistory;
 
   int waitedDays([DateTime? reference]) {
     final now = reference ?? DateTime.now();
@@ -58,7 +163,52 @@ class WishItem {
     return left < 0 ? 0 : left;
   }
 
-  double get estimatedDailyCost => price / 365.0;
+  double get currentPrice =>
+      priceHistory.isNotEmpty ? priceHistory.last.price : price;
+
+  double get initialPrice =>
+      priceHistory.isNotEmpty ? priceHistory.first.price : price;
+
+  double get lowestPrice {
+    if (priceHistory.isEmpty) return price;
+    var minVal = priceHistory.first.price;
+    for (final pt in priceHistory) {
+      if (pt.price < minVal) minVal = pt.price;
+    }
+    return minVal;
+  }
+
+  double get highestPrice {
+    if (priceHistory.isEmpty) return price;
+    var maxVal = priceHistory.first.price;
+    for (final pt in priceHistory) {
+      if (pt.price > maxVal) maxVal = pt.price;
+    }
+    return maxVal;
+  }
+
+  double get priceDelta => currentPrice - initialPrice;
+
+  double get priceDeltaPercent =>
+      initialPrice > 0 ? (priceDelta / initialPrice) * 100 : 0;
+
+  bool get hasTargetPrice => targetPrice > 0;
+
+  bool get isTargetReached =>
+      hasTargetPrice && currentPrice > 0 && currentPrice <= targetPrice;
+
+  bool isDualReady([DateTime? reference]) =>
+      isReady(reference) && isTargetReached;
+
+  String get effectiveSourceUrl {
+    final direct = sourceUrl.trim();
+    if (direct.isNotEmpty) return direct;
+    final m = _reWishFirstUrl.firstMatch(reason);
+    if (m == null) return '';
+    return m.group(0)?.replaceAll(RegExp(r'[.,;!?)\]}]+$'), '') ?? '';
+  }
+
+  double get estimatedDailyCost => currentPrice / 365.0;
 
   WishItem copyWith({
     String? id,
@@ -71,6 +221,14 @@ class WishItem {
     String? reason,
     String? imageUrl,
     WishStatus? status,
+    double? targetPrice,
+    String? sourceUrl,
+    bool? monitorEnabled,
+    int? monitorIntervalHours,
+    String? lastCheckedAt,
+    String? lastCheckStatus,
+    String? lastCheckMessage,
+    List<WishPricePoint>? priceHistory,
   }) {
     return WishItem(
       id: id ?? this.id,
@@ -83,10 +241,19 @@ class WishItem {
       reason: reason ?? this.reason,
       imageUrl: imageUrl ?? this.imageUrl,
       status: status ?? this.status,
+      targetPrice: targetPrice ?? this.targetPrice,
+      sourceUrl: sourceUrl ?? this.sourceUrl,
+      monitorEnabled: monitorEnabled ?? this.monitorEnabled,
+      monitorIntervalHours: monitorIntervalHours ?? this.monitorIntervalHours,
+      lastCheckedAt: lastCheckedAt ?? this.lastCheckedAt,
+      lastCheckStatus: lastCheckStatus ?? this.lastCheckStatus,
+      lastCheckMessage: lastCheckMessage ?? this.lastCheckMessage,
+      priceHistory: priceHistory ?? this.priceHistory,
     );
   }
 
   factory WishItem.fromJson(Map<String, dynamic> json) {
+    final rawHistory = json['priceHistory'] as List<dynamic>? ?? const [];
     return WishItem(
       id: json['id'] as String? ?? '',
       name: json['name'] as String? ?? '',
@@ -98,6 +265,17 @@ class WishItem {
       reason: json['reason'] as String? ?? '',
       imageUrl: json['imageUrl'] as String? ?? '',
       status: WishStatus.fromString(json['status'] as String?),
+      targetPrice: (json['targetPrice'] as num?)?.toDouble() ?? 0,
+      sourceUrl: json['sourceUrl'] as String? ?? '',
+      monitorEnabled: json['monitorEnabled'] as bool? ?? false,
+      monitorIntervalHours: (json['monitorIntervalHours'] as num?)?.toInt() ?? 24,
+      lastCheckedAt: json['lastCheckedAt'] as String? ?? '',
+      lastCheckStatus: json['lastCheckStatus'] as String? ?? '',
+      lastCheckMessage: json['lastCheckMessage'] as String? ?? '',
+      priceHistory: rawHistory
+          .whereType<Map<String, dynamic>>()
+          .map(WishPricePoint.fromJson)
+          .toList(),
     );
   }
 
@@ -112,6 +290,15 @@ class WishItem {
     'reason': reason,
     'imageUrl': imageUrl,
     'status': status.value,
+    if (targetPrice > 0) 'targetPrice': targetPrice,
+    if (sourceUrl.isNotEmpty) 'sourceUrl': sourceUrl,
+    if (monitorEnabled) 'monitorEnabled': monitorEnabled,
+    'monitorIntervalHours': monitorIntervalHours,
+    if (lastCheckedAt.isNotEmpty) 'lastCheckedAt': lastCheckedAt,
+    if (lastCheckStatus.isNotEmpty) 'lastCheckStatus': lastCheckStatus,
+    if (lastCheckMessage.isNotEmpty) 'lastCheckMessage': lastCheckMessage,
+    if (priceHistory.isNotEmpty)
+      'priceHistory': priceHistory.map((e) => e.toJson()).toList(),
   };
 }
 

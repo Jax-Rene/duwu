@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/duwu/server/internal/ai"
@@ -25,10 +26,11 @@ import (
 type Handler struct {
 	// A restored photo becomes live just before its SQLite transaction. Cleanup
 	// and other imports must never observe or remove it during that interval.
-	uploadsMu sync.Mutex
-	store     *repository.Store
-	uploadDir string
-	aiSvc     *ai.Service
+	uploadsMu         sync.Mutex
+	priceCheckRunning atomic.Bool
+	store             *repository.Store
+	uploadDir         string
+	aiSvc             *ai.Service
 }
 
 func NewHandler(store *repository.Store, dataDir, uploadDir string) *Handler {
@@ -248,7 +250,7 @@ func (h *Handler) UpsertWish(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid json body")
 		return
 	}
-	if err := validateWishItem(body); err != nil {
+	if err := validateWishItem(body, nil); err != nil {
 		writeHandlerError(w, err)
 		return
 	}

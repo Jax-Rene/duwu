@@ -72,8 +72,12 @@ func NewRouterWithOptions(h *Handler, apiToken, uploadDir string, opts RouterOpt
 	apiMux.HandleFunc("POST /api/v1/spaces/move", h.MoveItems)
 
 	apiMux.HandleFunc("POST /api/v1/wishes", h.UpsertWish)
+	apiMux.HandleFunc("POST /api/v1/wishes/price-check-all", h.CheckAllWishPrices)
 	apiMux.HandleFunc("PUT /api/v1/wishes/{id}", h.UpsertWish)
 	apiMux.HandleFunc("PATCH /api/v1/wishes/{id}/status", h.UpdateWishStatus)
+	apiMux.HandleFunc("POST /api/v1/wishes/{id}/price-check", h.CheckWishPrice)
+	apiMux.HandleFunc("POST /api/v1/wishes/{id}/price-records", h.AddWishPriceRecord)
+	apiMux.HandleFunc("DELETE /api/v1/wishes/{id}/price-records/{recordId}", h.DeleteWishPriceRecord)
 	apiMux.HandleFunc("DELETE /api/v1/wishes/{id}", h.DeleteWish)
 
 	apiMux.HandleFunc("POST /api/v1/uploads", h.UploadImage)

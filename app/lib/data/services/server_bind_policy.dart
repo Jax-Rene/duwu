@@ -709,6 +709,23 @@ bool areAssetItemsEqual(AssetItem a, AssetItem b) {
       areItemExtrasEqual(a.extras, b.extras);
 }
 
+bool areWishPricePointsEqual(List<WishPricePoint> a, List<WishPricePoint> b) {
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    final x = a[i];
+    final y = b[i];
+    if (x.id != y.id ||
+        x.wishId != y.wishId ||
+        x.price != y.price ||
+        x.source != y.source ||
+        x.note != y.note ||
+        x.recordedAt != y.recordedAt) {
+      return false;
+    }
+  }
+  return true;
+}
+
 bool areWishItemsEqual(WishItem a, WishItem b) {
   return a.id == b.id &&
       a.name == b.name &&
@@ -719,7 +736,15 @@ bool areWishItemsEqual(WishItem a, WishItem b) {
       a.coolDays == b.coolDays &&
       a.reason == b.reason &&
       a.imageUrl == b.imageUrl &&
-      a.status == b.status;
+      a.status == b.status &&
+      a.targetPrice == b.targetPrice &&
+      a.sourceUrl == b.sourceUrl &&
+      a.monitorEnabled == b.monitorEnabled &&
+      a.monitorIntervalHours == b.monitorIntervalHours &&
+      a.lastCheckedAt == b.lastCheckedAt &&
+      a.lastCheckStatus == b.lastCheckStatus &&
+      a.lastCheckMessage == b.lastCheckMessage &&
+      areWishPricePointsEqual(a.priceHistory, b.priceHistory);
 }
 
 /// Validates [cfg] for required credentials and URL transport policy,
