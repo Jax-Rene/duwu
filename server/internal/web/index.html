@@ -1338,23 +1338,35 @@
       if (res.ok) { toast('空间已更新'); loadSnapshot(); } else { toast('更新失败'); }
     }
 
+    async function restoreWish(id) {
+      const res = await fetch(`/api/v1/wishes/${encodeURIComponent(id)}/status`, {
+        method: 'PATCH',
+        headers: authHeaders(true),
+        body: JSON.stringify({ status: 'waiting' })
+      });
+      if (res.ok) { toast('已恢复到心愿单'); loadSnapshot(); } else { toast('恢复失败'); }
+    }
+
     function renderWishes() {
-      const renderList = (arr, elId, emptyMsg) => {
+      const renderList = (arr, elId, emptyMsg, isArchive) => {
         const el = document.getElementById(elId);
         if (!arr || !arr.length) { el.innerHTML = `<p class="sub">${emptyMsg}</p>`; return; }
         el.innerHTML = arr.map(w => `
-          <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid var(--line);">
-            <div>
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;padding:10px 0;border-bottom:1px solid var(--line);">
+            <div style="flex:1;min-width:0;">
               <strong>${esc(w.name)}</strong>
               <span class="pill ${w.status==='abandoned'?'sage':''}">${w.status==='waiting'?'冷静中':w.status==='abandoned'?'已拔草省下':'已入手'}</span>
               <div class="sub">${esc(w.brand||'')} · ${esc(w.category)} · ${esc(w.createdDate)} · ${esc(w.reason||'')}</div>
             </div>
-            <div class="num"><strong>${money(w.price)}</strong></div>
+            <div class="num" style="flex-shrink:0;text-align:right;display:flex;align-items:center;gap:10px;">
+              <strong>${money(w.price)}</strong>
+              ${isArchive ? `<button class="btn" type="button" style="padding:4px 10px;font-size:12px;" onclick="restoreWish(${esc(JSON.stringify(w.id))})">恢复</button>` : ''}
+            </div>
           </div>
         `).join('');
       };
-      renderList(snapshot.wishes, 'wishesList', '心愿单为空');
-      renderList(snapshot.archivedWishes, 'archivedWishesList', '暂无历史心愿记录');
+      renderList(snapshot.wishes, 'wishesList', '心愿单为空', false);
+      renderList(snapshot.archivedWishes, 'archivedWishesList', '暂无历史心愿记录', true);
     }
 
     function openEdit(id) {

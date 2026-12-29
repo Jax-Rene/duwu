@@ -85,9 +85,13 @@ class _InMemoryLocalStorage extends LocalStorageService {
 class _FakeWishViewModel extends ChangeNotifier implements AppViewModel {
   _FakeWishViewModel({
     required List<WishItem> initialWishes,
-  }) : _wishes = List<WishItem>.from(initialWishes);
+    List<WishItem> initialArchivedWishes = const [],
+  }) : _wishes = List<WishItem>.from(initialWishes),
+       _archivedWishes = List<WishItem>.from(initialArchivedWishes);
 
   final List<WishItem> _wishes;
+  final List<WishItem> _archivedWishes;
+  int restoreWishCalls = 0;
 
   @override
   bool get privacyMode => false;
@@ -96,7 +100,17 @@ class _FakeWishViewModel extends ChangeNotifier implements AppViewModel {
   List<WishItem> get wishes => List.unmodifiable(_wishes);
 
   @override
-  List<WishItem> get archivedWishes => const [];
+  List<WishItem> get archivedWishes => List.unmodifiable(_archivedWishes);
+
+  @override
+  Future<void> restoreWish(String wishId) async {
+    restoreWishCalls++;
+    final idx = _archivedWishes.indexWhere((w) => w.id == wishId);
+    if (idx < 0) return;
+    final w = _archivedWishes.removeAt(idx);
+    _wishes.insert(0, w.copyWith(status: WishStatus.waiting));
+    notifyListeners();
+  }
 
   @override
   double get savedAmount => 0;
@@ -309,6 +323,49 @@ void main() {
       expect(deleted?.currentPrice, 2199);
       expect(deleted?.priceHistory.length, 1);
     });
+
+    test('restoreWish rolls back savedAmount for abandoned and preserves bought', () async {
+      final storage = _InMemoryLocalStorage();
+      final repo = DuwuRepository(
+        storage: storage,
+        apiClient: ApiClient(),
+      );
+      await repo.init();
+
+      await repo.addWish(
+        const WishItem(
+          id: 'ws_ab',
+          name: 'Sony XM5',
+          brand: 'Sony',
+          category: '数码',
+          price: 1899,
+          createdDate: '2026-12-10',
+          coolDays: 14,
+        ),
+      );
+      await repo.abandonWish('ws_ab');
+      expect(repo.snapshot.wishes, isEmpty);
+      expect(repo.snapshot.archivedWishes.length, 1);
+      expect(repo.snapshot.savedAmount, 1899);
+      expect(repo.snapshot.resistedCount, 1);
+
+      await repo.restoreWish('ws_ab');
+      expect(repo.snapshot.wishes.length, 1);
+      expect(repo.snapshot.wishes.first.status, WishStatus.waiting);
+      expect(repo.snapshot.archivedWishes, isEmpty);
+      expect(repo.snapshot.savedAmount, 0);
+      expect(repo.snapshot.resistedCount, 0);
+
+      // Restoring a bought wish does not alter savedAmount or resistedCount.
+      await repo.fulfillWish('ws_ab', '2026-12-20');
+      expect(repo.snapshot.archivedWishes.length, 1);
+      expect(repo.snapshot.archivedWishes.first.status, WishStatus.bought);
+      await repo.restoreWish('ws_ab');
+      expect(repo.snapshot.wishes.length, 1);
+      expect(repo.snapshot.archivedWishes, isEmpty);
+      expect(repo.snapshot.savedAmount, 0);
+      expect(repo.snapshot.resistedCount, 0);
+    });
   });
 
   group('WishPage price monitoring UI', () {
@@ -402,5 +459,55 @@ void main() {
       expect(vm.wishes.first.currentPrice, 6799);
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets(
+      'archived wish tile right-aligns price and restores wish at 360px textScale 1.3',
+      (tester) async {
+        tester.view.physicalSize = const Size(360, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final vm = _FakeWishViewModel(
+          initialWishes: const [],
+          initialArchivedWishes: const [
+            WishItem(
+              id: 'ws_arch_1',
+              name: 'Fellow Stagg EKG 手冲温控咖啡壶 哑光黑',
+              brand: 'Fellow',
+              category: '家居',
+              price: 1899,
+              createdDate: '2026-12-01',
+              coolDays: 14,
+              status: WishStatus.abandoned,
+            ),
+          ],
+        );
+
+        await tester.pumpWidget(
+          _wrapApp(Scaffold(body: WishPage(vm: vm)), textScale: 1.3),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('历史心愿归档（1）'));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        final priceFinder = find.text('¥1,899');
+        expect(priceFinder, findsOneWidget);
+        final priceRect = tester.getRect(priceFinder);
+        // Card runs from x=20 to x=340 (center=180); price must hug the right edge.
+        expect(priceRect.right, greaterThan(290));
+
+        await tester.tap(find.text('恢复'));
+        await tester.pumpAndSettle();
+
+        expect(vm.restoreWishCalls, 1);
+        expect(vm.wishes.length, 1);
+        expect(vm.archivedWishes, isEmpty);
+        expect(find.text('已恢复到心愿单'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 }

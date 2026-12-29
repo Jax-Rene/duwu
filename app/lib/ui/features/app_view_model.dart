@@ -1053,6 +1053,12 @@ class AppViewModel extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> restoreWish(String wishId) async {
+    await _repo.restoreWish(wishId);
+    _pushNativeIntegrations();
+    notifyListeners();
+  }
+
   Future<void> fulfillWish(String wishId) async {
     await _repo.fulfillWish(wishId, formatTodayIso());
     _pushNativeIntegrations();

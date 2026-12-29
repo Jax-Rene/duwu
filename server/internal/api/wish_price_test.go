@@ -90,4 +90,47 @@ func TestWishPriceRecordsAndCheckEndpoints(t *testing.T) {
 	if allRec.Code != http.StatusOK {
 		t.Fatalf("price-check-all expected 200, got %d: %s", allRec.Code, allRec.Body.String())
 	}
+
+	// Archive (abandoned) -> Snapshot counts savedAmount/resistedCount -> Restore (waiting) rolls back
+	abandonReq := httptest.NewRequest(http.MethodPatch, "/api/v1/wishes/ws_price_1/status", bytes.NewBufferString(`{"status":"abandoned"}`))
+	abandonReq.Header.Set("Authorization", "Bearer "+secret)
+	abandonRec := httptest.NewRecorder()
+	router.ServeHTTP(abandonRec, abandonReq)
+	if abandonRec.Code != http.StatusNoContent {
+		t.Fatalf("abandon wish expected 204, got %d: %s", abandonRec.Code, abandonRec.Body.String())
+	}
+
+	getSnap := func() model.Snapshot {
+		t.Helper()
+		sReq := httptest.NewRequest(http.MethodGet, "/api/v1/snapshot", nil)
+		sReq.Header.Set("Authorization", "Bearer "+secret)
+		sRec := httptest.NewRecorder()
+		router.ServeHTTP(sRec, sReq)
+		if sRec.Code != http.StatusOK {
+			t.Fatalf("snapshot expected 200, got %d: %s", sRec.Code, sRec.Body.String())
+		}
+		var snap model.Snapshot
+		if err := json.Unmarshal(sRec.Body.Bytes(), &snap); err != nil {
+			t.Fatalf("decode snapshot: %v", err)
+		}
+		return snap
+	}
+
+	afterAbandon := getSnap()
+	if len(afterAbandon.Wishes) != 0 || len(afterAbandon.ArchivedWishes) != 1 || afterAbandon.ResistedCount != 1 || afterAbandon.SavedAmount != 1749 {
+		t.Fatalf("unexpected snapshot after abandon: %+v", afterAbandon)
+	}
+
+	restoreReq := httptest.NewRequest(http.MethodPatch, "/api/v1/wishes/ws_price_1/status", bytes.NewBufferString(`{"status":"waiting"}`))
+	restoreReq.Header.Set("Authorization", "Bearer "+secret)
+	restoreRec := httptest.NewRecorder()
+	router.ServeHTTP(restoreRec, restoreReq)
+	if restoreRec.Code != http.StatusNoContent {
+		t.Fatalf("restore wish expected 204, got %d: %s", restoreRec.Code, restoreRec.Body.String())
+	}
+
+	afterRestore := getSnap()
+	if len(afterRestore.Wishes) != 1 || len(afterRestore.ArchivedWishes) != 0 || afterRestore.ResistedCount != 0 || afterRestore.SavedAmount != 0 {
+		t.Fatalf("unexpected snapshot after restore: %+v", afterRestore)
+	}
 }

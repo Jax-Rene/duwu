@@ -2352,6 +2352,44 @@ class DuwuRepository {
     });
   }
 
+  Future<void> restoreWish(String wishId) {
+    return _commitLocalMutation((current) {
+      final target = current.archivedWishes
+          .where((w) => w.id == wishId)
+          .firstOrNull;
+      if (target == null) return null;
+      final archived = current.archivedWishes
+          .where((w) => w.id != wishId)
+          .toList();
+      final wishes = [
+        target.copyWith(status: WishStatus.waiting),
+        ...current.wishes.where((w) => w.id != wishId),
+      ];
+      final wasAbandoned = target.status == WishStatus.abandoned;
+      final nextSaved = wasAbandoned
+          ? (current.savedAmount - target.price).clamp(0.0, double.infinity)
+          : current.savedAmount;
+      final nextResisted = wasAbandoned
+          ? (current.resistedCount - 1).clamp(0, 1 << 30)
+          : current.resistedCount;
+      return (
+        snapshot: _copySnapshotFrom(
+          current,
+          wishes: wishes,
+          archivedWishes: archived,
+          savedAmount: nextSaved,
+          resistedCount: nextResisted,
+        ),
+        ops: [
+          _createOp('updateWishStatus', {
+            'wishId': wishId,
+            'status': WishStatus.waiting.value,
+          }),
+        ],
+      );
+    });
+  }
+
   Future<void> fulfillWishWithItem(
     String wishId,
     AssetItem confirmedItem,

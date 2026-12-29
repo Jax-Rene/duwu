@@ -120,6 +120,15 @@ class _WishPageState extends State<WishPage> {
     fallbackError: '放弃心愿失败，请稍后重试',
   );
 
+  Future<void> _restoreWish(String wishId) => _runWishAction(
+    wishId,
+    () async {
+      await vm.restoreWish(wishId);
+      _showSnack('已恢复到心愿单');
+    },
+    fallbackError: '恢复心愿失败，请稍后重试',
+  );
+
   Future<void> _deleteWish(String wishId) => _runWishAction(
     wishId,
     () => vm.deleteWish(wishId),
@@ -349,6 +358,7 @@ class _WishPageState extends State<WishPage> {
                           HairlineCard(
                             radius: 18,
                             child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
                                 for (var i = 0; i < archived.length; i++)
                                   _archivedWishTile(
@@ -383,78 +393,124 @@ class _WishPageState extends State<WishPage> {
               border: Border(top: BorderSide(color: c.hairline, width: 0.6)),
             )
           : null,
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-      child: Row(
+      padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Text(
+                  w.name,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w500,
+                    height: 1.35,
+                    color: c.inkSecondary,
+                    decoration: abandoned ? TextDecoration.lineThrough : null,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Text(
+                formatMoney(w.currentPrice, privacy: vm.privacyMode),
+                textAlign: TextAlign.right,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                  color: abandoned ? c.sage : c.ink,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Expanded(
+                child: Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 6,
+                  runSpacing: 4,
                   children: [
-                    Flexible(
-                      child: Text(
-                        w.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w500,
-                          color: c.inkSecondary,
-                          decoration: abandoned
-                              ? TextDecoration.lineThrough
-                              : null,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
                     Container(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 6,
-                        vertical: 1.5,
+                        vertical: 2,
                       ),
                       decoration: BoxDecoration(
-                        color: c.surfaceSubtle,
+                        color: abandoned
+                            ? c.sage.withValues(alpha: 0.12)
+                            : c.surfaceSubtle,
                         borderRadius: BorderRadius.circular(6),
                       ),
                       child: Text(
                         abandoned ? '已拔草省下' : '已入手',
                         style: TextStyle(
                           fontSize: 10.5,
+                          fontWeight: FontWeight.w500,
                           color: abandoned ? c.sage : c.inkTertiary,
                         ),
                       ),
                     ),
+                    Text(
+                      '${w.createdDate} · ${w.category}',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: c.inkTertiary,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
                   ],
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  '${w.createdDate} · ${w.category}',
-                  style: TextStyle(fontSize: 11.5, color: c.inkTertiary),
+              ),
+              const SizedBox(width: 8),
+              TextButton(
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                  minimumSize: const Size(0, 30),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 ),
-              ],
-            ),
-          ),
-          Text(
-            formatMoney(w.price, privacy: vm.privacyMode),
-            style: TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w500,
-              color: abandoned ? c.sage : c.inkSecondary,
-              fontFeatures: const [FontFeature.tabularFigures()],
-            ),
-          ),
-          IconButton(
-            icon: Icon(
-              Icons.close_rounded,
-              size: 16,
-              color: busy
-                  ? c.inkTertiary.withValues(alpha: 0.45)
-                  : c.inkTertiary,
-            ),
-            visualDensity: VisualDensity.compact,
-            tooltip: '删除归档记录',
-            onPressed: busy ? null : () => _deleteWish(w.id),
+                onPressed: busy ? null : () => _restoreWish(w.id),
+                child: Text(
+                  '恢复',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                    color: busy
+                        ? c.inkSecondary.withValues(alpha: 0.45)
+                        : c.inkSecondary,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 2),
+              IconButton(
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints.tightFor(
+                  width: 30,
+                  height: 30,
+                ),
+                style: IconButton.styleFrom(
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                icon: Icon(
+                  Icons.close_rounded,
+                  size: 16,
+                  color: busy
+                      ? c.inkTertiary.withValues(alpha: 0.45)
+                      : c.inkTertiary,
+                ),
+                tooltip: '删除归档记录',
+                onPressed: busy ? null : () => _deleteWish(w.id),
+              ),
+            ],
           ),
         ],
       ),
