@@ -105,11 +105,12 @@ object WebPageSnapshotFetcher {
             imgs.sort(function(a, b){ return b.area - a.area; });
             var topImgs = imgs.slice(0, 6).map(function(x){ return x.url; });
 
+            var lowHref = String(location.href || '').toLowerCase();
             var lowAll = (title + '\n' + bodyText).toLowerCase();
-            var hasPrice = /[¥￥]\s*\d/.test(bodyText) || /(?:到手|券后|现价|售价|价格)\s*[¥￥]?\s*\d/.test(bodyText);
-            var gateKeywords = ['安全验证', '人机验证', '滑块验证', '拖动下方滑块', '请完成验证', '扫码登录', '请先登录', '登录后查看', '访问受限', 'captcha', 'access denied'];
-            var blocked = false;
-            if (!hasPrice && bodyText.length < 500) {
+            var hasPrice = /[¥￥]\s*(?:\d{1,3}(?:,\d{3})+|\d)/.test(bodyText) || /(?:到手|券后|现价|售价|价格|京东价)\s*[¥￥]?\s*(?:\d{1,3}(?:,\d{3})+|\d)/.test(bodyText);
+            var gateKeywords = ['安全验证', '人机验证', '滑块验证', '拖动下方滑块', '请完成验证', '扫码登录', '请先登录', '登录后查看', '访问受限', 'captcha', 'access denied', '京东验证', 'risk_handler', 'jdr_shields'];
+            var blocked = lowHref.indexOf('risk_handler') >= 0;
+            if (!blocked && !hasPrice && bodyText.length < 500) {
               for (var g = 0; g < gateKeywords.length; g++) {
                 if (lowAll.indexOf(gateKeywords[g]) >= 0) {
                   blocked = true;

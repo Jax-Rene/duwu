@@ -2269,10 +2269,18 @@ class DuwuRepository {
     return updatedWish;
   }
 
-  static final _reCurrencyPrice = RegExp(r'[¥￥]\s*(\d+(?:\.\d{1,2})?)');
-  static final _reKeywordPrice = RegExp(
-    r'(?:到手|实付|券后|现价|售价|价格|仅需|特价|秒杀)[^0-9\n]{0,8}(\d+(?:\.\d{1,2})?)',
+  static final _reCurrencyPrice = RegExp(
+    r'[¥￥]\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)',
   );
+  static final _reKeywordPrice = RegExp(
+    r'(?:到手|实付|券后|现价|售价|价格|京东价|仅需|特价|秒杀)[^0-9\n]{0,8}((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)',
+  );
+  static const _priceNoiseKeywords = <String>[
+    '红包', '领券', '优惠券', '神券', '券包', '满', '立减', '满减',
+    '省钱卡', '运费', '邮费', '免息', '/期', '月供', '分期',
+    '首单', '定金', '补贴', '立省', '返现', '抵扣', '立返',
+    '新人', '每期', '会员',
+  ];
 
   bool _isWishNotFound404(ApiHttpException e) =>
       e.statusCode == 404 &&
@@ -2281,19 +2289,56 @@ class DuwuRepository {
   bool _isMissingEndpoint404(ApiHttpException e) =>
       e.statusCode == 404 && !_isWishNotFound404(e);
 
-  double _extractExplicitPriceFromText(String raw) {
+  bool _isNoisyPriceContext(String text, int start, int end) {
+    final lineStart = text.lastIndexOf('\n', start > 0 ? start - 1 : 0) + 1;
+    final rawLineEnd = text.indexOf('\n', end);
+    final lineEnd = rawLineEnd < 0 ? text.length : rawLineEnd;
+    final leftStart = (start - 24) > lineStart ? start - 24 : lineStart;
+    final rightEnd = (end + 24) < lineEnd ? end + 24 : lineEnd;
+    final snippet = text.substring(leftStart, rightEnd).toLowerCase();
+    for (final kw in _priceNoiseKeywords) {
+      if (snippet.contains(kw)) return true;
+    }
+    return false;
+  }
+
+  double _extractExplicitPriceFromText(String raw, {double hintPrice = 0}) {
     final text = raw.trim();
     if (text.isEmpty) return 0;
-    for (final re in [_reCurrencyPrice, _reKeywordPrice]) {
-      final m = re.firstMatch(text);
-      if (m != null) {
-        final v = double.tryParse(m.group(1) ?? '');
+    final candidates = <({double price, bool keyword})>[];
+    for (final entry in [(_reKeywordPrice, true), (_reCurrencyPrice, false)]) {
+      for (final m in entry.$1.allMatches(text)) {
+        if (_isNoisyPriceContext(text, m.start, m.end)) continue;
+        final cleaned = (m.group(1) ?? '').replaceAll(',', '');
+        final v = double.tryParse(cleaned);
         if (v != null && v > 0 && v < 500000) {
-          return (v * 100).round() / 100;
+          candidates.add((price: (v * 100).round() / 100, keyword: entry.$2));
         }
       }
     }
-    return 0;
+    if (candidates.isEmpty) return 0;
+    if (hintPrice >= 50) {
+      ({double price, bool keyword})? bestKw;
+      ({double price, bool keyword})? bestAny;
+      for (final c in candidates) {
+        if (c.price < 10 ||
+            c.price < hintPrice * 0.2 ||
+            c.price > hintPrice * 5.0) {
+          continue;
+        }
+        if (c.keyword) {
+          if (bestKw == null ||
+              (c.price - hintPrice).abs() < (bestKw.price - hintPrice).abs()) {
+            bestKw = c;
+          }
+        } else if (bestAny == null ||
+            (c.price - hintPrice).abs() < (bestAny.price - hintPrice).abs()) {
+          bestAny = c;
+        }
+      }
+      return bestKw?.price ?? bestAny?.price ?? 0;
+    }
+    return candidates.first.price;
   }
 
   Future<WishPriceCheckOutcome> _checkWishPriceLegacyFallback(
@@ -2302,7 +2347,10 @@ class DuwuRepository {
   ) async {
     final nowIso = DateTime.now().toUtc().toIso8601String();
     if (snap != null && !snap.blocked) {
-      final extracted = _extractExplicitPriceFromText(snap.pageText);
+      final extracted = _extractExplicitPriceFromText(
+        snap.pageText,
+        hintPrice: target.currentPrice,
+      );
       if (extracted > 0) {
         final updated = await addWishPriceRecord(
           target.id,

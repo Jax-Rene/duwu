@@ -31,6 +31,16 @@ type WishPriceCheckResult struct {
 	CheckedAt   string  `json:"checkedAt"`
 }
 
+func isPlausibleAutoPrice(candidate, reference float64) bool {
+	if candidate <= 0 || candidate >= 500000 {
+		return false
+	}
+	if reference >= 50 && (candidate < reference*0.2 || candidate > reference*5.0) {
+		return false
+	}
+	return true
+}
+
 // CheckWishPrice runs a 3-tier non-bypassing price check:
 // 1. Client WebView snapshot / public HTTP page metadata extraction (zero AI cost).
 // 2. Gemini page-text extraction or Google Search reference price fallback.
@@ -54,20 +64,29 @@ func (s *Service) CheckWishPrice(ctx context.Context, req WishPriceCheckRequest)
 	var meta pageMeta
 	if req.PageContext != nil {
 		meta = mergeClientPageContext(meta, req.PageContext)
-		if meta.Price > 0 && meta.Price < 500000 && !meta.Blocked {
-			note := "端上页面抓价"
-			if platform != "" {
-				note = platform + " · 页面抓价"
+		if !meta.Blocked && meta.BodyText != "" {
+			if hinted := extractPriceFromBodyTextWithHint(meta.BodyText, req.CurrentPrice); hinted > 0 {
+				meta.Price = hinted
 			}
-			return WishPriceCheckResult{
-				Price:     roundPrice(meta.Price),
-				Source:    "webview",
-				Status:    "ok",
-				Note:      note,
-				Platform:  platform,
-				Message:   fmt.Sprintf("已从页面快照读取最新价格 ¥%.0f", roundPrice(meta.Price)),
-				CheckedAt: checkedAt,
+		}
+		if meta.Price > 0 && !meta.Blocked {
+			if isPlausibleAutoPrice(meta.Price, req.CurrentPrice) {
+				note := "端上页面抓价"
+				if platform != "" {
+					note = platform + " · 页面抓价"
+				}
+				return WishPriceCheckResult{
+					Price:     roundPrice(meta.Price),
+					Source:    "webview",
+					Status:    "ok",
+					Note:      note,
+					Platform:  platform,
+					Message:   fmt.Sprintf("已从页面快照读取最新价格 ¥%.0f", roundPrice(meta.Price)),
+					CheckedAt: checkedAt,
+				}
 			}
+			log.Printf("[ai] price-check skipped implausible webview price=%.2f ref=%.2f name=%q", meta.Price, req.CurrentPrice, req.Name)
+			meta.Price = 0
 		}
 	}
 
@@ -75,20 +94,24 @@ func (s *Service) CheckWishPrice(ctx context.Context, req WishPriceCheckRequest)
 	if sourceURL != "" && !meta.Blocked {
 		serverMeta := s.fetchPublicPageMeta(ctx, sourceURL)
 		meta = mergePageMeta(meta, serverMeta)
-		if meta.Price > 0 && meta.Price < 500000 && !meta.Blocked {
-			note := "公开链接直抓"
-			if platform != "" {
-				note = platform + " · 公开直抓"
+		if meta.Price > 0 && !meta.Blocked {
+			if isPlausibleAutoPrice(meta.Price, req.CurrentPrice) {
+				note := "公开链接直抓"
+				if platform != "" {
+					note = platform + " · 公开直抓"
+				}
+				return WishPriceCheckResult{
+					Price:     roundPrice(meta.Price),
+					Source:    "direct",
+					Status:    "ok",
+					Note:      note,
+					Platform:  platform,
+					Message:   fmt.Sprintf("已从公开商品页读取最新价格 ¥%.0f", roundPrice(meta.Price)),
+					CheckedAt: checkedAt,
+				}
 			}
-			return WishPriceCheckResult{
-				Price:     roundPrice(meta.Price),
-				Source:    "direct",
-				Status:    "ok",
-				Note:      note,
-				Platform:  platform,
-				Message:   fmt.Sprintf("已从公开商品页读取最新价格 ¥%.0f", roundPrice(meta.Price)),
-				CheckedAt: checkedAt,
-			}
+			log.Printf("[ai] price-check skipped implausible direct price=%.2f ref=%.2f name=%q", meta.Price, req.CurrentPrice, req.Name)
+			meta.Price = 0
 		}
 	}
 
@@ -192,8 +215,8 @@ func (s *Service) CheckWishPrice(ctx context.Context, req WishPriceCheckRequest)
 			}
 
 			price, channel, note := parsePriceCheckJSON(text)
-			if price <= 0 || price >= 500000 {
-				lastErr = fmt.Errorf("未检索到有效参考价")
+			if !isPlausibleAutoPrice(price, req.CurrentPrice) {
+				lastErr = fmt.Errorf("未检索到合理参考价")
 				continue
 			}
 

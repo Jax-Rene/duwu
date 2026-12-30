@@ -96,6 +96,7 @@ class _FakeWishViewModel extends ChangeNotifier implements AppViewModel {
   final List<WishItem> _wishes;
   final List<WishItem> _archivedWishes;
   int restoreWishCalls = 0;
+  int deletePriceRecordCalls = 0;
 
   @override
   bool get privacyMode => false;
@@ -149,6 +150,27 @@ class _FakeWishViewModel extends ChangeNotifier implements AppViewModel {
       ),
     ];
     final updated = target.copyWith(price: price, priceHistory: nextHistory);
+    _wishes[idx] = updated;
+    notifyListeners();
+    return updated;
+  }
+
+  @override
+  Future<WishItem?> deleteWishPriceRecord(
+    String wishId,
+    String recordId,
+  ) async {
+    deletePriceRecordCalls++;
+    final idx = _wishes.indexWhere((w) => w.id == wishId);
+    if (idx < 0) return null;
+    final target = _wishes[idx];
+    final nextHistory = target.priceHistory
+        .where((p) => p.id != recordId)
+        .toList();
+    final updated = target.copyWith(
+      price: nextHistory.isNotEmpty ? nextHistory.last.price : target.price,
+      priceHistory: nextHistory,
+    );
     _wishes[idx] = updated;
     notifyListeners();
     return updated;
@@ -681,6 +703,15 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(vm.wishes.first.currentPrice, 6799);
+      expect(tester.takeException(), isNull);
+
+      // Verify non-manual (direct/webview) erroneous price records can also be deleted.
+      final delButtons = find.byTooltip('删除记录');
+      expect(delButtons, findsWidgets);
+      await tester.ensureVisible(delButtons.first);
+      await tester.tap(delButtons.first);
+      await tester.pumpAndSettle();
+      expect(vm.deletePriceRecordCalls, 1);
       expect(tester.takeException(), isNull);
     });
 

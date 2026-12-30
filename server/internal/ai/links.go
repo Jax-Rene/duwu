@@ -9,6 +9,7 @@ import (
 	"html"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -91,11 +92,19 @@ var (
 		regexp.MustCompile(`(?i)点击查看`),
 	}
 	reStandaloneEmoji    = regexp.MustCompile(`\p{So}+`)
-	reCurrencyPrice      = regexp.MustCompile(`[¥￥]\s*\d+(?:\.\d{1,2})?`)
-	reUnitPrice          = regexp.MustCompile(`\d+(?:\.\d{1,2})?\s*(?:元|块)`)
-	reKeywordPrice       = regexp.MustCompile(`(?:到手|实付|券后|现价|售价|价格|仅需|特价|秒杀)[^0-9\n]{0,8}\d+(?:\.\d{1,2})?`)
+	reCurrencyPrice      = regexp.MustCompile(`[¥￥]\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?`)
+	reUnitPrice          = regexp.MustCompile(`(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?\s*(?:元|块)`)
+	reKeywordPrice       = regexp.MustCompile(`(?:到手|实付|券后|现价|售价|价格|京东价|仅需|特价|秒杀)[^0-9\n]{0,8}(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?`)
+	reJDPrice            = regexp.MustCompile(`"jdPrice"\s*:\s*"((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)"`)
 	reStandalonePriceNum = regexp.MustCompile(`(?:^|[^\p{L}\d.])\d{3,6}(?:\.\d{1,2})?(?:$|[^\p{L}\d.])`)
 	reDateSlash          = regexp.MustCompile(`\b\d{2}/\d{2}\b`)
+
+	priceNoiseKeywords = []string{
+		"红包", "领券", "优惠券", "神券", "券包", "满", "立减", "满减",
+		"省钱卡", "运费", "邮费", "免息", "/期", "月供", "分期",
+		"首单", "定金", "补贴", "立省", "返现", "抵扣", "立返",
+		"新人", "每期", "会员",
+	}
 
 	genericMetaTitles = map[string]bool{
 		"小红书":            true,
@@ -442,7 +451,7 @@ func mergeClientPageContext(base pageMeta, c *LinkPageContext) pageMeta {
 	if u := strings.TrimSpace(c.FinalURL); isHTTPURL(u) {
 		base.FinalURL = u
 	}
-	if c.Blocked {
+	if c.Blocked || strings.Contains(strings.ToLower(base.FinalURL), "risk_handler") {
 		base.Blocked = true
 		return base
 	}
@@ -708,18 +717,98 @@ func hasExplicitPriceInText(raw string) bool {
 	return false
 }
 
+type priceCandidate struct {
+	price   float64
+	keyword bool
+}
+
+func sameLineContext(body string, start, end int) string {
+	lineStart := strings.LastIndexByte(body[:start], '\n') + 1
+	lineEnd := len(body)
+	if idx := strings.IndexByte(body[end:], '\n'); idx >= 0 {
+		lineEnd = end + idx
+	}
+	left := body[lineStart:start]
+	right := body[end:lineEnd]
+	leftRunes := []rune(left)
+	if len(leftRunes) > 24 {
+		left = string(leftRunes[len(leftRunes)-24:])
+	}
+	rightRunes := []rune(right)
+	if len(rightRunes) > 24 {
+		right = string(rightRunes[:24])
+	}
+	return left + body[start:end] + right
+}
+
+func isNoisyPriceContext(ctx string) bool {
+	lower := strings.ToLower(ctx)
+	for _, kw := range priceNoiseKeywords {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
+}
+
 func extractPriceFromBodyText(body string) float64 {
-	if m := reCurrencyPrice.FindString(body); m != "" {
-		if p := parsePriceValue(m); p > 0 && p < 500000 {
-			return p
+	return extractPriceFromBodyTextWithHint(body, 0)
+}
+
+func extractPriceFromBodyTextWithHint(body string, hintPrice float64) float64 {
+	candidates := make([]priceCandidate, 0, 8)
+	collect := func(re *regexp.Regexp, isKeyword bool) {
+		for _, span := range re.FindAllStringIndex(body, 25) {
+			start, end := span[0], span[1]
+			ctx := sameLineContext(body, start, end)
+			if isNoisyPriceContext(ctx) {
+				continue
+			}
+			raw := body[start:end]
+			p := parsePriceValue(raw)
+			if p <= 0 || p >= 500000 {
+				continue
+			}
+			candidates = append(candidates, priceCandidate{price: p, keyword: isKeyword})
 		}
 	}
-	if m := reKeywordPrice.FindString(body); m != "" {
-		if p := parsePriceValue(m); p > 0 && p < 500000 {
-			return p
-		}
+	collect(reKeywordPrice, true)
+	collect(reCurrencyPrice, false)
+
+	if len(candidates) == 0 {
+		return 0
 	}
-	return 0
+
+	if hintPrice >= 50 {
+		var bestKw, bestAny *priceCandidate
+		for i := range candidates {
+			cand := &candidates[i]
+			if cand.price < 10 {
+				continue
+			}
+			if cand.price < hintPrice*0.2 || cand.price > hintPrice*5.0 {
+				continue
+			}
+			if cand.keyword {
+				if bestKw == nil || math.Abs(cand.price-hintPrice) < math.Abs(bestKw.price-hintPrice) {
+					bestKw = cand
+				}
+			} else {
+				if bestAny == nil || math.Abs(cand.price-hintPrice) < math.Abs(bestAny.price-hintPrice) {
+					bestAny = cand
+				}
+			}
+		}
+		if bestKw != nil {
+			return bestKw.price
+		}
+		if bestAny != nil {
+			return bestAny.price
+		}
+		return 0
+	}
+
+	return candidates[0].price
 }
 
 func cleanPageBodyText(raw string, maxRunes int) string {
@@ -759,6 +848,7 @@ func isBlockedPageBody(text string) bool {
 	gateSignals := []string{
 		"拖动下方滑块", "人机验证", "安全验证", "请完成验证", "扫码登录", "请先登录",
 		"登录后查看", "访问受限", "verify you are human", "captcha", "access denied",
+		"京东验证", "jdr_shields", "risk_handler",
 	}
 	for _, sig := range gateSignals {
 		if strings.Contains(lower, sig) {
@@ -890,6 +980,13 @@ func (s *Service) fetchPublicPageMeta(ctx context.Context, rawURL string) pageMe
 	}
 	if meta.Price == 0 && ssrPrice > 0 {
 		meta.Price = ssrPrice
+	}
+	if meta.Price == 0 {
+		if m := reJDPrice.FindStringSubmatch(doc); len(m) >= 2 {
+			if p := parsePriceValue(m[1]); p > 0 && p < 500000 {
+				meta.Price = p
+			}
+		}
 	}
 
 	return meta
@@ -1171,6 +1268,7 @@ func isBlockedMetaTitle(title string) bool {
 	blocked := []string{
 		"安全验证", "验证码", "人机验证", "滑块验证", "请登录", "登录", "access denied", "captcha",
 		"robot", "verify", "blocked", "访问受限", "跳转中", "正在跳转", "403", "404", "页面不存在", "系统繁忙",
+		"京东验证", "jdr_shields", "risk_handler",
 	}
 	for _, kw := range blocked {
 		if strings.Contains(lower, kw) {

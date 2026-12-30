@@ -1325,7 +1325,7 @@ class _WishPriceDetailSheetBodyState extends State<_WishPriceDetailSheetBody> {
               fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
-          if (pt.source == WishPriceSource.manual &&
+          if (pt.source != WishPriceSource.initial ||
               wish.priceHistory.length > 1)
             IconButton(
               icon: Icon(Icons.close_rounded, size: 15, color: c.inkTertiary),
