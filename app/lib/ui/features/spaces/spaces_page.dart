@@ -132,6 +132,7 @@ class SpacesPage extends StatelessWidget {
                                       child: ProductPhotoStage(
                                         imageUrl: thumbs[i].imageUrl,
                                         serverBaseUrl: vm.serverConfig.baseUrl,
+                                        thumbnailWidth: 240,
                                         borderRadius: BorderRadius.circular(10),
                                       ),
                                     ),
@@ -564,6 +565,7 @@ class _RoomDetailPageState extends State<_RoomDetailPage> {
               child: ProductPhotoStage(
                 imageUrl: item.imageUrl,
                 serverBaseUrl: widget.vm.serverConfig.baseUrl,
+                thumbnailWidth: 240,
                 borderRadius: BorderRadius.circular(10),
               ),
             ),

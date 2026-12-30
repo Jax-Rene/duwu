@@ -466,6 +466,7 @@ class StatsPage extends StatelessWidget {
                       serverBaseUrl: vm.serverConfig.baseUrl,
                       category: item.category,
                       compact: true,
+                      thumbnailWidth: 240,
                       borderRadius: BorderRadius.circular(10),
                     ),
                   ),

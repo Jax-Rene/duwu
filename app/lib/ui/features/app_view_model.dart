@@ -1104,6 +1104,7 @@ class AppViewModel extends ChangeNotifier {
       _repo.serverConfig,
       forceRefresh: wasLocked,
     );
+    unawaited(ProductPhotoStage.clearDiskCache());
     _pushNativeIntegrations();
     notifyListeners();
   }

@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../data/services/image_disk_cache.dart';
 import '../../data/services/media_integrity.dart';
 import '../../data/services/server_bind_policy.dart';
 import 'theme.dart';
@@ -156,6 +157,25 @@ class ProductPhotoStage extends StatelessWidget {
   static final ValueNotifier<int> _remoteRefreshEpoch = ValueNotifier<int>(0);
   static final Map<({String url, bool authed}), int> _activeRemoteAttempts =
       <({String url, bool authed}), int>{};
+  static final RemoteImageDiskCache _diskCache = RemoteImageDiskCache();
+
+  /// Test hook to inject a temporary directory-backed disk cache.
+  static RemoteImageDiskCache? debugDiskCacheOverride;
+
+  static RemoteImageDiskCache? get _activeDiskCache {
+    if (debugDiskCacheOverride != null) return debugDiskCacheOverride;
+    var bypassForFakeHttp = false;
+    assert(() {
+      bypassForFakeHttp = debugNetworkImageHttpClientProvider != null;
+      return true;
+    }());
+    return bypassForFakeHttp ? null : _diskCache;
+  }
+
+  /// Clears all persisted remote image cache files from disk.
+  static Future<void> clearDiskCache() async {
+    await _activeDiskCache?.clearAll();
+  }
 
   /// Current refresh epoch bumped on successful sync or credential changes.
   static int get remoteRefreshEpoch => _remoteRefreshEpoch.value;
@@ -204,22 +224,43 @@ class ProductPhotoStage extends StatelessWidget {
   }) {
     final (next, validation) = _validateServer(config);
     final prev = _activeServerConfig;
+    final prevValidation = _activeServerValidation;
+    final serverOriginChanged =
+        (prevValidation?.canonicalKey != null &&
+            validation?.canonicalKey != null &&
+            prevValidation!.canonicalKey != validation!.canonicalKey) ||
+        (prev.isConfigured && !next.isConfigured);
     final changed =
         prev.baseUrl != next.baseUrl ||
         prev.apiToken != next.apiToken ||
         prev.allowInsecureLanHttp != next.allowInsecureLanHttp;
     if (changed) _activeRemoteAttempts.clear();
+    if (serverOriginChanged) {
+      unawaited(clearDiskCache());
+    }
     _activeServerConfig = next;
     _activeServerValidation = validation;
     if (changed || forceRefresh) _remoteRefreshEpoch.value++;
   }
 
-  static ({String url, Map<String, String>? headers, bool authed})?
-  _resolveRemoteMedia(String trimmedUrl, String serverBaseUrl) {
+  static ({
+    String url,
+    Map<String, String>? headers,
+    bool authed,
+    String cacheScope,
+  })?
+  _resolveRemoteMedia(
+    String trimmedUrl,
+    String serverBaseUrl, {
+    int? thumbnailWidth,
+  }) {
     if (trimmedUrl.startsWith('/uploads/')) {
       final basename = trimmedUrl.substring('/uploads/'.length);
       final base = serverBaseUrl.trim();
       if (!isSafeUploadBasename(basename) || base.isEmpty) return null;
+      final query = (thumbnailWidth != null && thumbnailWidth > 0)
+          ? '?w=$thumbnailWidth'
+          : '';
 
       final active = _activeServerValidation;
       if (active != null && _activeServerConfig.isConfigured) {
@@ -230,11 +271,16 @@ class ProductPhotoStage extends StatelessWidget {
         if (candidate.isAllowed &&
             candidate.canonicalKey == active.canonicalKey) {
           return (
-            url: '${active.normalizedBaseUrl}$trimmedUrl',
+            url: '${active.normalizedBaseUrl}$trimmedUrl$query',
             headers: {
               'Authorization': 'Bearer ${_activeServerConfig.apiToken}',
             },
             authed: true,
+            cacheScope: RemoteImageDiskCache.buildScopeKey(
+              authed: true,
+              canonicalOrigin: active.canonicalKey,
+              apiToken: _activeServerConfig.apiToken,
+            ),
           );
         }
       }
@@ -243,9 +289,10 @@ class ProductPhotoStage extends StatelessWidget {
       final fallback = validateServerUrl(base, allowInsecureLanHttp: false);
       if (!fallback.isAllowed) return null;
       return (
-        url: '${fallback.normalizedBaseUrl}$trimmedUrl',
+        url: '${fallback.normalizedBaseUrl}$trimmedUrl$query',
         headers: null,
         authed: false,
+        cacheScope: 'pub',
       );
     }
 
@@ -254,7 +301,7 @@ class ProductPhotoStage extends StatelessWidget {
         uri.scheme.toLowerCase() == 'https' &&
         uri.host.isNotEmpty &&
         uri.userInfo.isEmpty) {
-      return (url: trimmedUrl, headers: null, authed: false);
+      return (url: trimmedUrl, headers: null, authed: false, cacheScope: 'pub');
     }
     return null;
   }
@@ -268,6 +315,7 @@ class ProductPhotoStage extends StatelessWidget {
     this.category = '',
     this.fallbackLabel,
     this.compact = false,
+    this.thumbnailWidth,
   });
 
   final String imageUrl;
@@ -277,6 +325,7 @@ class ProductPhotoStage extends StatelessWidget {
   final String category;
   final String? fallbackLabel;
   final bool compact;
+  final int? thumbnailWidth;
 
   /// Returns true when [imageUrl] resolves to a concrete loadable image source.
   static bool hasPhotoSource(String imageUrl, {String serverBaseUrl = ''}) {
@@ -288,7 +337,13 @@ class ProductPhotoStage extends StatelessWidget {
   }
 
   static _ScopedRemoteImageProvider _resolveRemoteProvider(
-    ({String url, Map<String, String>? headers, bool authed}) resolved,
+    ({
+      String url,
+      Map<String, String>? headers,
+      bool authed,
+      String cacheScope,
+    })
+    resolved,
     int epoch,
   ) {
     final id = (url: resolved.url, authed: resolved.authed);
@@ -300,6 +355,7 @@ class ProductPhotoStage extends StatelessWidget {
         url: resolved.url,
         authed: resolved.authed,
         attempt: previous,
+        cacheScope: resolved.cacheScope,
       );
       final status = cache.statusForKey(key);
       if (status.keepAlive || (status.live && !status.pending)) {
@@ -315,6 +371,7 @@ class ProductPhotoStage extends StatelessWidget {
       url: resolved.url,
       authed: resolved.authed,
       attempt: attempt,
+      cacheScope: resolved.cacheScope,
       headers: resolved.headers,
     );
   }
@@ -336,7 +393,11 @@ class ProductPhotoStage extends StatelessWidget {
         child: ValueListenableBuilder<int>(
           valueListenable: _remoteRefreshEpoch,
           builder: (_, epoch, _) {
-            final r = _resolveRemoteMedia(trimmed, serverBaseUrl);
+            final r = _resolveRemoteMedia(
+              trimmed,
+              serverBaseUrl,
+              thumbnailWidth: thumbnailWidth,
+            );
             final fallbackSurface = categoryFallbackStyleFor(
               category,
               c,
@@ -417,12 +478,14 @@ class _ScopedRemoteImageProvider
     required this.url,
     required this.authed,
     required this.attempt,
+    this.cacheScope = 'pub',
     this.headers,
   });
 
   final String url;
   final bool authed;
   final int attempt;
+  final String cacheScope;
   final Map<String, String>? headers;
 
   // Server upload cap is 10 MiB; allow headroom up to 16 MiB after expansion.
@@ -777,6 +840,24 @@ class _ScopedRemoteImageProvider
     final stopwatch = Stopwatch()..start();
     try {
       assert(key == this);
+      final diskCache = ProductPhotoStage._activeDiskCache;
+      if (diskCache != null) {
+        final cachedBytes = await diskCache.read(
+          scopeKey: key.cacheScope,
+          url: key.url,
+        );
+        if (cachedBytes != null && cachedBytes.isNotEmpty) {
+          try {
+            final cachedBuffer = await ui.ImmutableBuffer.fromUint8List(
+              cachedBytes,
+            );
+            return await decode(cachedBuffer, getTargetSize: _targetImageSize);
+          } catch (_) {
+            unawaited(diskCache.evict(scopeKey: key.cacheScope, url: key.url));
+          }
+        }
+      }
+
       final response = await _openResponse(
         key,
         client: _httpClient,
@@ -802,7 +883,13 @@ class _ScopedRemoteImageProvider
         throw _RemoteImageException('图片内容为空', origin: origin);
       }
       final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
-      return await decode(buffer, getTargetSize: _targetImageSize);
+      final codec = await decode(buffer, getTargetSize: _targetImageSize);
+      if (diskCache != null) {
+        unawaited(
+          diskCache.write(scopeKey: key.cacheScope, url: key.url, bytes: bytes),
+        );
+      }
+      return codec;
     } catch (e) {
       // Evict only this scoped attempt key so a late failure on an obsolete
       // request can never evict a newer attempt's cached image.
@@ -821,11 +908,12 @@ class _ScopedRemoteImageProvider
     return other is _ScopedRemoteImageProvider &&
         other.url == url &&
         other.authed == authed &&
-        other.attempt == attempt;
+        other.attempt == attempt &&
+        other.cacheScope == cacheScope;
   }
 
   @override
-  int get hashCode => Object.hash(url, authed, attempt);
+  int get hashCode => Object.hash(url, authed, attempt, cacheScope);
 
   String get resolvedLabel {
     final uri = Uri.tryParse(url);

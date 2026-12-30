@@ -565,6 +565,7 @@ class _WishPageState extends State<WishPage> {
                           : w.imageUrl,
                       serverBaseUrl: vm.serverConfig.baseUrl,
                       fit: BoxFit.contain,
+                      thumbnailWidth: 240,
                       borderRadius: BorderRadius.circular(14),
                     ),
                   ),
@@ -1389,6 +1390,7 @@ class _AddWishSheetBodyState extends State<_AddWishSheetBody> {
                           imageUrl: _imageUrl,
                           serverBaseUrl: widget.vm.serverConfig.baseUrl,
                           fit: BoxFit.contain,
+                          thumbnailWidth: 240,
                           borderRadius: BorderRadius.circular(14),
                         )
                       : Container(

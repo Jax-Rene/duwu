@@ -621,6 +621,9 @@ func (h *Handler) CleanupOrphanUploads(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	_, thumbFreed := cleanupOrphanThumbnails(h.uploadDir, refs)
+	freedBytes += thumbFreed
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"deletedCount":   deletedCount,
 		"freedBytes":     freedBytes,

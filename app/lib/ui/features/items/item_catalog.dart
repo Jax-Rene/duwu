@@ -271,6 +271,7 @@ class _CatalogGridCard extends StatelessWidget {
                 serverBaseUrl: serverBaseUrl,
                 fit: BoxFit.contain,
                 category: item.category,
+                thumbnailWidth: 480,
                 borderRadius: BorderRadius.circular(c.isDark ? 12 : 0),
               ),
             ),
@@ -469,6 +470,7 @@ class _CatalogListRow extends StatelessWidget {
                     fit: BoxFit.contain,
                     category: item.category,
                     compact: true,
+                    thumbnailWidth: 240,
                     borderRadius: BorderRadius.circular(12),
                   ),
                 );

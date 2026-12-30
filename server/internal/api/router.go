@@ -126,7 +126,19 @@ func newUploadsHandler(uploadDir string, publicUploads bool) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		f, err := os.Open(fullPath)
+
+		servePath := fullPath
+		serveName := name
+		serveContentType := contentType
+		if targetW := normalizeThumbWidth(r.URL.Query().Get("w")); targetW > 0 {
+			if thumbPath, thumbMime, ok := resolveOrBuildThumbnail(uploadDir, name, targetW); ok {
+				servePath = thumbPath
+				serveName = filepath.Base(thumbPath)
+				serveContentType = thumbMime
+			}
+		}
+
+		f, err := os.Open(servePath)
 		if err != nil {
 			http.NotFound(w, r)
 			return
@@ -139,14 +151,14 @@ func newUploadsHandler(uploadDir string, publicUploads bool) http.Handler {
 			return
 		}
 
-		w.Header().Set("Content-Type", contentType)
+		w.Header().Set("Content-Type", serveContentType)
 		if publicUploads {
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		} else {
 			w.Header().Set("Cache-Control", "private, no-store")
 			w.Header().Set("Vary", "Authorization")
 		}
-		http.ServeContent(w, r, name, stat.ModTime(), f)
+		http.ServeContent(w, r, serveName, stat.ModTime(), f)
 	})
 }
 
