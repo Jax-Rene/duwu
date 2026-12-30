@@ -91,6 +91,14 @@ func TestWishPriceRecordsAndCheckEndpoints(t *testing.T) {
 		t.Fatalf("price-check-all expected 200, got %d: %s", allRec.Code, allRec.Body.String())
 	}
 
+	allQueryReq := httptest.NewRequest(http.MethodPost, "/api/v1/wishes/price-check-all?all=1", nil)
+	allQueryReq.Header.Set("Authorization", "Bearer "+secret)
+	allQueryRec := httptest.NewRecorder()
+	router.ServeHTTP(allQueryRec, allQueryReq)
+	if allQueryRec.Code != http.StatusOK {
+		t.Fatalf("price-check-all?all=1 expected 200, got %d: %s", allQueryRec.Code, allQueryRec.Body.String())
+	}
+
 	// Archive (abandoned) -> Snapshot counts savedAmount/resistedCount -> Restore (waiting) rolls back
 	abandonReq := httptest.NewRequest(http.MethodPatch, "/api/v1/wishes/ws_price_1/status", bytes.NewBufferString(`{"status":"abandoned"}`))
 	abandonReq.Header.Set("Authorization", "Bearer "+secret)

@@ -50,10 +50,14 @@ class _InMemoryLocalStorage extends LocalStorageService {
   }
 
   @override
-  Future<ServerConfig> loadServerConfig() async => const ServerConfig();
+  Future<ServerConfig> loadServerConfig() async => _config;
 
   @override
-  Future<void> saveServerConfig(ServerConfig cfg) async {}
+  Future<void> saveServerConfig(ServerConfig cfg) async {
+    _config = cfg;
+  }
+
+  ServerConfig _config = const ServerConfig();
 
   @override
   Future<String> loadThemeMode() async => 'light';
@@ -198,6 +202,57 @@ Widget _wrapApp(Widget child, {double textScale = 1.0}) {
       child: child,
     ),
   );
+}
+
+class _FakePriceApiClient extends ApiClient {
+  _FakePriceApiClient({
+    this.onCheckWishPrice,
+    this.onCheckAllWishPrices,
+    this.onParseEcommerceLink,
+  });
+
+  final Future<WishPriceCheckOutcome> Function(int attempt, String wishId)?
+  onCheckWishPrice;
+  final Future<BatchWishPriceCheckOutcome> Function()? onCheckAllWishPrices;
+  final Future<ParsedLinkItem> Function(String text, bool generateSticker)?
+  onParseEcommerceLink;
+
+  int upsertWishCalls = 0;
+  int checkWishPriceCalls = 0;
+
+  @override
+  Future<WishItem> upsertWish(ServerConfig cfg, WishItem wish) async {
+    upsertWishCalls++;
+    return wish;
+  }
+
+  @override
+  Future<WishPriceCheckOutcome> checkWishPrice(
+    ServerConfig cfg,
+    String wishId, {
+    Map<String, dynamic>? pageContext,
+  }) async {
+    checkWishPriceCalls++;
+    return onCheckWishPrice!(checkWishPriceCalls, wishId);
+  }
+
+  @override
+  Future<BatchWishPriceCheckOutcome> checkAllWishPrices(
+    ServerConfig cfg, {
+    bool includeAll = false,
+  }) async {
+    return onCheckAllWishPrices!();
+  }
+
+  @override
+  Future<ParsedLinkItem> parseEcommerceLink(
+    ServerConfig cfg,
+    String text, {
+    bool generateSticker = true,
+    Map<String, dynamic>? pageContext,
+  }) async {
+    return onParseEcommerceLink!(text, generateSticker);
+  }
 }
 
 void main() {
@@ -365,6 +420,175 @@ void main() {
       expect(repo.snapshot.archivedWishes, isEmpty);
       expect(repo.snapshot.savedAmount, 0);
       expect(repo.snapshot.resistedCount, 0);
+    });
+
+    test('retries after auto-upserting when server returns 404 wish not found', () async {
+      final storage = _InMemoryLocalStorage()
+        .._config = const ServerConfig(
+          baseUrl: 'https://duwu.example.com',
+          apiToken: 'test-token',
+        );
+      final api = _FakePriceApiClient(
+        onCheckWishPrice: (attempt, wishId) async {
+          if (attempt == 1) {
+            throw const ApiHttpException(
+              404,
+              'Server error 404',
+              responseBody: '{"error":"wish not found"}',
+            );
+          }
+          return const WishPriceCheckOutcome(
+            wish: WishItem(
+              id: 'ws_retry',
+              name: 'Ricoh GR IIIx',
+              brand: 'Ricoh',
+              category: '摄影',
+              price: 6899,
+              targetPrice: 7000,
+              monitorEnabled: true,
+              createdDate: '2026-12-01',
+              coolDays: 14,
+            ),
+            price: 6899,
+            source: 'direct',
+            status: 'ok',
+            message: '已从公开商品页读取最新价格 ¥6899',
+            targetReached: true,
+          );
+        },
+      );
+      final repo = DuwuRepository(storage: storage, apiClient: api);
+      await repo.init();
+      await repo.addWish(
+        const WishItem(
+          id: 'ws_retry',
+          name: 'Ricoh GR IIIx',
+          brand: 'Ricoh',
+          category: '摄影',
+          price: 7499,
+          targetPrice: 7000,
+          monitorEnabled: true,
+          createdDate: '2026-12-01',
+          coolDays: 14,
+        ),
+      );
+
+      final outcome = await repo.checkWishPrice('ws_retry');
+      expect(api.upsertWishCalls, greaterThanOrEqualTo(1));
+      expect(api.checkWishPriceCalls, 2);
+      expect(outcome.price, 6899);
+      expect(outcome.targetReached, isTrue);
+    });
+
+    test('falls back to legacy parseEcommerceLink on 404 page not found', () async {
+      final storage = _InMemoryLocalStorage()
+        .._config = const ServerConfig(
+          baseUrl: 'https://duwu.example.com',
+          apiToken: 'test-token',
+        );
+      final api = _FakePriceApiClient(
+        onCheckWishPrice: (_, _) async {
+          throw const ApiHttpException(
+            404,
+            'Server error 404',
+            responseBody: '404 page not found\n',
+          );
+        },
+        onCheckAllWishPrices: () async {
+          throw const ApiHttpException(
+            404,
+            'Server error 404',
+            responseBody: '404 page not found\n',
+          );
+        },
+        onParseEcommerceLink: (text, generateSticker) async {
+          expect(generateSticker, isFalse);
+          return const ParsedLinkItem(
+            name: 'Sony XM5',
+            brand: 'Sony',
+            category: '数码',
+            price: 1799,
+            platform: '淘宝',
+            reason: '参考价',
+            sourceUrl: '',
+            contentFetched: false,
+          );
+        },
+      );
+      final repo = DuwuRepository(storage: storage, apiClient: api);
+      await repo.init();
+      await repo.addWish(
+        const WishItem(
+          id: 'ws_legacy_srv',
+          name: 'Sony XM5',
+          brand: 'Sony',
+          category: '数码',
+          price: 2199,
+          targetPrice: 1800,
+          monitorEnabled: true,
+          createdDate: '2026-12-01',
+          coolDays: 14,
+        ),
+      );
+
+      final single = await repo.checkWishPrice('ws_legacy_srv');
+      expect(single.price, 1799);
+      expect(single.source, 'ai');
+      expect(single.targetReached, isTrue);
+      expect(repo.snapshot.wishes.first.priceHistory.length, 2);
+
+      final batch = await repo.checkAllWishPrices(includeAll: true);
+      expect(batch.checkedCount, 1);
+      expect(batch.updatedCount, 1);
+      expect(batch.hitCount, 1);
+    });
+
+    test('explains clearly when legacy server lacks both endpoint and AI key', () async {
+      final storage = _InMemoryLocalStorage()
+        .._config = const ServerConfig(
+          baseUrl: 'https://duwu.example.com',
+          apiToken: 'test-token',
+        );
+      final api = _FakePriceApiClient(
+        onCheckWishPrice: (_, _) async {
+          throw const ApiHttpException(
+            404,
+            'Server error 404',
+            responseBody: '404 page not found\n',
+          );
+        },
+        onParseEcommerceLink: (_, _) async {
+          throw const ApiHttpException(
+            412,
+            'Server error 412',
+            responseBody: '{"error":"GEMINI_API_KEY not configured"}',
+          );
+        },
+      );
+      final repo = DuwuRepository(storage: storage, apiClient: api);
+      await repo.init();
+      await repo.addWish(
+        const WishItem(
+          id: 'ws_no_key',
+          name: 'Fellow Kettle',
+          brand: 'Fellow',
+          category: '家居',
+          price: 1299,
+          createdDate: '2026-12-01',
+          coolDays: 14,
+        ),
+      );
+
+      expect(
+        () => repo.checkWishPrice('ws_no_key'),
+        throwsA(
+          isA<HttpException>().having(
+            (e) => e.message,
+            'message',
+            contains('duwud'),
+          ),
+        ),
+      );
     });
   });
 

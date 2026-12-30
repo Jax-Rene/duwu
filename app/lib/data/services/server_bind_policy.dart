@@ -497,7 +497,10 @@ String formatUserFriendlyError(Object error, {String fallback = '操作失败，
       return '鉴权失败（$code）：API Token 不正确或已失效，请核对后重试';
     }
     if (code == 404) {
-      return '服务器接口不存在（404），请确认服务器地址与服务端版本';
+      if (error.responseBody.toLowerCase().contains('wish not found')) {
+        return '该心愿尚未同步到服务器，请稍候或先刷新同步后再试';
+      }
+      return '服务器接口不存在（404），请确认服务器地址或更新 duwud 服务端容器';
     }
     if (code == 409) {
       return '服务器已有相同编号的记录。请刷新数据后重新确认。';

@@ -2269,27 +2269,183 @@ class DuwuRepository {
     return updatedWish;
   }
 
-  Future<WishPriceCheckOutcome> checkWishPrice(String wishId) async {
+  static final _reCurrencyPrice = RegExp(r'[¥￥]\s*(\d+(?:\.\d{1,2})?)');
+  static final _reKeywordPrice = RegExp(
+    r'(?:到手|实付|券后|现价|售价|价格|仅需|特价|秒杀)[^0-9\n]{0,8}(\d+(?:\.\d{1,2})?)',
+  );
+
+  bool _isWishNotFound404(ApiHttpException e) =>
+      e.statusCode == 404 &&
+      e.responseBody.toLowerCase().contains('wish not found');
+
+  bool _isMissingEndpoint404(ApiHttpException e) =>
+      e.statusCode == 404 && !_isWishNotFound404(e);
+
+  double _extractExplicitPriceFromText(String raw) {
+    final text = raw.trim();
+    if (text.isEmpty) return 0;
+    for (final re in [_reCurrencyPrice, _reKeywordPrice]) {
+      final m = re.firstMatch(text);
+      if (m != null) {
+        final v = double.tryParse(m.group(1) ?? '');
+        if (v != null && v > 0 && v < 500000) {
+          return (v * 100).round() / 100;
+        }
+      }
+    }
+    return 0;
+  }
+
+  Future<WishPriceCheckOutcome> _checkWishPriceLegacyFallback(
+    WishItem target,
+    WebPageSnapshot? snap,
+  ) async {
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    if (snap != null && !snap.blocked) {
+      final extracted = _extractExplicitPriceFromText(snap.pageText);
+      if (extracted > 0) {
+        final updated = await addWishPriceRecord(
+          target.id,
+          WishPricePoint(
+            id: 'wp_${DateTime.now().microsecondsSinceEpoch}',
+            wishId: target.id,
+            price: extracted,
+            source: WishPriceSource.webview,
+            note: '端上页面抓价（兼容模式）',
+            recordedAt: nowIso,
+          ),
+        );
+        final finalWish = updated ?? target;
+        return WishPriceCheckOutcome(
+          wish: finalWish,
+          price: extracted,
+          source: WishPriceSource.webview.value,
+          status: 'ok',
+          note: '端上页面抓价（兼容模式）',
+          message:
+              '已通过兼容模式读取页面价格 ¥${extracted.toStringAsFixed(0)}（更新 duwud 服务端可开启历史同步与定时巡检）',
+          targetReached: finalWish.isTargetReached,
+        );
+      }
+    }
+
+    final url = target.effectiveSourceUrl;
+    final queryText = url.isNotEmpty ? '${target.name} $url' : target.name;
+    final pageCtx = (snap != null && snap.hasAnySignal) ? snap.toJson() : null;
+    final ParsedLinkItem parsed;
+    try {
+      parsed = await apiClient.parseEcommerceLink(
+        _serverConfig,
+        queryText,
+        generateSticker: false,
+        pageContext: pageCtx,
+      );
+    } on ApiHttpException catch (e) {
+      if (e.statusCode == 412) {
+        throw const HttpException(
+          '服务端尚未升级价格监控接口，且未配置 Gemini API Key；请更新 duwud 容器，或先配置 Key / 手动记一笔报价',
+        );
+      }
+      if (e.statusCode == 404) {
+        throw const HttpException(
+          '当前服务端版本较旧（缺少价格监控接口），请在服务器执行 git pull && docker compose up -d --build 更新 duwud',
+        );
+      }
+      rethrow;
+    }
+
+    if (parsed.price > 0) {
+      final src = parsed.contentFetched
+          ? WishPriceSource.direct
+          : WishPriceSource.ai;
+      final note = parsed.contentFetched ? '兼容模式抓价' : '兼容模式 · AI 参考价';
+      final updated = await addWishPriceRecord(
+        target.id,
+        WishPricePoint(
+          id: 'wp_${DateTime.now().microsecondsSinceEpoch}',
+          wishId: target.id,
+          price: parsed.price,
+          source: src,
+          note: note,
+          recordedAt: nowIso,
+        ),
+      );
+      final finalWish = updated ?? target;
+      return WishPriceCheckOutcome(
+        wish: finalWish,
+        price: parsed.price,
+        source: src.value,
+        status: parsed.contentFetched ? 'ok' : 'ai_fallback',
+        note: note,
+        message:
+            '已通过兼容模式查价 ¥${parsed.price.toStringAsFixed(0)}（更新 duwud 服务端可支持后台定时巡检）',
+        targetReached: finalWish.isTargetReached,
+      );
+    }
+
+    return WishPriceCheckOutcome(
+      wish: target,
+      price: 0,
+      source: '',
+      status: 'error',
+      message: '未读取到明确价格，建议手动记一笔报价或更新 duwud 服务端',
+    );
+  }
+
+  Future<WishPriceCheckOutcome> checkWishPrice(String wishId) =>
+      _checkWishPriceImpl(wishId);
+
+  Future<WishPriceCheckOutcome> _checkWishPriceImpl(
+    String wishId, {
+    bool skipServerEndpoint = false,
+  }) async {
     if (!_serverConfig.isConfigured) {
       throw const HttpException('请先绑定个人服务器后再自动查价，离线时可手动记一笔报价');
+    }
+    await _drainActiveDirectMutations();
+    if (_pendingOps.isNotEmpty && !_bindInProgress && !_importInProgress) {
+      await _drainPendingMutationsOnline(_serverConfig);
     }
     final target = _snapshot.wishes.where((w) => w.id == wishId).firstOrNull;
     if (target == null) {
       throw const HttpException('未找到该心愿记录');
     }
+    WebPageSnapshot? snap;
     Map<String, dynamic>? pageContext;
     final url = target.effectiveSourceUrl;
     if (url.isNotEmpty) {
-      final snap = await NativeBridgeService.instance.fetchWebPageSnapshot(url);
+      snap = await NativeBridgeService.instance.fetchWebPageSnapshot(url);
       if (snap != null && snap.hasAnySignal) {
         pageContext = snap.toJson();
       }
     }
-    final outcome = await apiClient.checkWishPrice(
-      _serverConfig,
-      wishId,
-      pageContext: pageContext,
-    );
+
+    if (skipServerEndpoint) {
+      return _checkWishPriceLegacyFallback(target, snap);
+    }
+
+    WishPriceCheckOutcome outcome;
+    try {
+      outcome = await apiClient.checkWishPrice(
+        _serverConfig,
+        wishId,
+        pageContext: pageContext,
+      );
+    } on ApiHttpException catch (e) {
+      if (_isWishNotFound404(e)) {
+        await apiClient.upsertWish(_serverConfig, target);
+        outcome = await apiClient.checkWishPrice(
+          _serverConfig,
+          wishId,
+          pageContext: pageContext,
+        );
+      } else if (_isMissingEndpoint404(e)) {
+        return _checkWishPriceLegacyFallback(target, snap);
+      } else {
+        rethrow;
+      }
+    }
+
     await _runSerializedLocalWrite(() async {
       final wishes = _snapshot.wishes
           .map((w) => w.id == outcome.wish.id ? outcome.wish : w)
@@ -2307,10 +2463,46 @@ class DuwuRepository {
     if (!_serverConfig.isConfigured) {
       throw const HttpException('请先绑定个人服务器后再一键巡检价格');
     }
-    final outcome = await apiClient.checkAllWishPrices(
-      _serverConfig,
-      includeAll: includeAll,
-    );
+    await _drainActiveDirectMutations();
+    if (_pendingOps.isNotEmpty && !_bindInProgress && !_importInProgress) {
+      await _drainPendingMutationsOnline(_serverConfig);
+    }
+    BatchWishPriceCheckOutcome outcome;
+    try {
+      outcome = await apiClient.checkAllWishPrices(
+        _serverConfig,
+        includeAll: includeAll,
+      );
+    } on ApiHttpException catch (e) {
+      if (!_isMissingEndpoint404(e)) rethrow;
+      final waiting = List<WishItem>.from(_snapshot.wishes);
+      final filtered = includeAll
+          ? waiting
+          : waiting.where((w) => w.monitorEnabled).toList();
+      final targets = (filtered.isNotEmpty ? filtered : waiting)
+          .take(10)
+          .toList();
+      var checkedCount = 0;
+      var updatedCount = 0;
+      var hitCount = 0;
+      final updatedWishes = <WishItem>[];
+      for (final wish in targets) {
+        checkedCount++;
+        final res = await _checkWishPriceImpl(
+          wish.id,
+          skipServerEndpoint: true,
+        );
+        if (res.price > 0) updatedCount++;
+        if (res.targetReached) hitCount++;
+        updatedWishes.add(res.wish);
+      }
+      return BatchWishPriceCheckOutcome(
+        checkedCount: checkedCount,
+        updatedCount: updatedCount,
+        hitCount: hitCount,
+        wishes: updatedWishes,
+      );
+    }
     if (outcome.wishes.isNotEmpty) {
       final byId = {for (final w in outcome.wishes) w.id: w};
       await _runSerializedLocalWrite(() async {
