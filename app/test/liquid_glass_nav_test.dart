@@ -1,3 +1,5 @@
+import 'dart:ui' show Tristate;
+
 import 'package:duwu_app/data/repositories/duwu_repository.dart';
 import 'package:duwu_app/data/services/api_client.dart';
 import 'package:duwu_app/data/services/local_storage.dart';
@@ -160,6 +162,162 @@ void main() {
       expect(item.imageFetched, isTrue);
       expect(item.brand, 'Lululemon');
       expect(item.price, 680);
+    });
+  });
+
+  group('LiquidGlassTabBar fluid switching', () {
+    const items = [
+      LiquidGlassTabItem(
+        icon: Icons.grid_view_outlined,
+        activeIcon: Icons.grid_view_rounded,
+        label: '物品',
+      ),
+      LiquidGlassTabItem(
+        icon: Icons.home_outlined,
+        activeIcon: Icons.home_rounded,
+        label: '空间',
+      ),
+      LiquidGlassTabItem(
+        icon: Icons.bar_chart_outlined,
+        activeIcon: Icons.bar_chart_rounded,
+        label: '统计',
+      ),
+      LiquidGlassTabItem(
+        icon: Icons.favorite_border_rounded,
+        activeIcon: Icons.favorite_rounded,
+        label: '心愿',
+      ),
+    ];
+
+    Widget buildHarness({
+      required bool dark,
+      required int initialIndex,
+      required ValueChanged<int> onChanged,
+      double textScale = 1.0,
+    }) {
+      var current = initialIndex;
+      return MaterialApp(
+        theme: DuwuTheme.build(dark),
+        home: MediaQuery(
+          data: MediaQueryData(textScaler: TextScaler.linear(textScale)),
+          child: StatefulBuilder(
+            builder: (context, setState) => Scaffold(
+              body: Align(
+                alignment: Alignment.bottomCenter,
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: LiquidGlassTabBar(
+                    items: items,
+                    selectedIndex: current,
+                    onSelect: (next) {
+                      setState(() => current = next);
+                      onChanged(next);
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    testWidgets('tap switching glides smoothly in light and dark modes', (
+      tester,
+    ) async {
+      for (final dark in [false, true]) {
+        final history = <int>[];
+        await tester.pumpWidget(
+          buildHarness(dark: dark, initialIndex: 0, onChanged: history.add),
+        );
+
+        await tester.tap(find.text('统计'));
+        await tester.pump(const Duration(milliseconds: 70));
+        expect(tester.takeException(), isNull);
+        expect(history, [2]);
+
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        final statsSemantics = tester.getSemantics(find.text('统计'));
+        expect(
+          statsSemantics.flagsCollection.isSelected,
+          Tristate.isTrue,
+          reason: 'dark=$dark stats tab should be selected',
+        );
+        final itemsSemantics = tester.getSemantics(find.text('物品'));
+        expect(itemsSemantics.flagsCollection.isSelected, Tristate.isFalse);
+      }
+    });
+
+    testWidgets('rapid mid-flight retargeting settles cleanly', (tester) async {
+      final history = <int>[];
+      await tester.pumpWidget(
+        buildHarness(dark: false, initialIndex: 0, onChanged: history.add),
+      );
+
+      await tester.tap(find.text('心愿'));
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.tap(find.text('空间'));
+      await tester.pumpAndSettle();
+
+      expect(history, [3, 1]);
+      expect(
+        tester.getSemantics(find.text('空间')).flagsCollection.isSelected,
+        Tristate.isTrue,
+      );
+      expect(
+        tester.getSemantics(find.text('心愿')).flagsCollection.isSelected,
+        Tristate.isFalse,
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('horizontal drag scrub selects destination tab smoothly', (
+      tester,
+    ) async {
+      final history = <int>[];
+      await tester.pumpWidget(
+        buildHarness(dark: false, initialIndex: 0, onChanged: history.add),
+      );
+
+      final barRect = tester.getRect(find.byType(LiquidGlassTabBar));
+      final start = Offset(barRect.left + barRect.width * 0.125, barRect.center.dy);
+      final gesture = await tester.startGesture(start);
+      await gesture.moveBy(Offset(barRect.width * 0.25, 0));
+      await tester.pump(const Duration(milliseconds: 16));
+      await gesture.moveBy(Offset(barRect.width * 0.25, 0));
+      await tester.pump(const Duration(milliseconds: 16));
+      await gesture.up();
+      await tester.pumpAndSettle();
+
+      expect(history, isNotEmpty);
+      expect(history.last, 2);
+      expect(
+        tester.getSemantics(find.text('统计')).flagsCollection.isSelected,
+        Tristate.isTrue,
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('renders cleanly on narrow 360px screen with 1.2x text scale', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(360, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        buildHarness(dark: false, initialIndex: 1, onChanged: (_) {}, textScale: 1.2),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byType(LiquidGlassTabBar), findsOneWidget);
+      expect(find.text('物品'), findsOneWidget);
+      expect(find.text('空间'), findsOneWidget);
+      expect(find.text('统计'), findsOneWidget);
+      expect(find.text('心愿'), findsOneWidget);
+      expect(tester.takeException(), isNull);
     });
   });
 }

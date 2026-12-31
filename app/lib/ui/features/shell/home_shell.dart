@@ -358,6 +358,21 @@ class _HomeShellState extends State<HomeShell> {
     }
   }
 
+  void _selectTab(int idx) {
+    if (_index != idx || _dialOpen) {
+      if (_index == idx && _dialOpen) {
+        HapticFeedback.selectionClick();
+      }
+      _shortcutNavEpoch++;
+      ShortcutNavigationGuard.bumpSavedItemNoticeEpoch();
+      ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
+      setState(() {
+        _index = idx;
+        _dialOpen = false;
+      });
+    }
+  }
+
   void _toggleDial() {
     if (!_dialOpen) {
       _shortcutNavEpoch++;
@@ -509,8 +524,8 @@ class _HomeShellState extends State<HomeShell> {
         backgroundColor: c.canvas,
         body: Stack(
           children: [
-            // Each tab owns its scroll viewport.
-            IndexedStack(index: _index, children: pages),
+            // Each tab owns its scroll viewport and stays mounted across transitions.
+            _SmoothTabStack(index: _index, children: pages),
 
             // Frosted scrim + staggered spring Speed Dial pills
             Positioned.fill(
@@ -531,40 +546,32 @@ class _HomeShellState extends State<HomeShell> {
               child: Row(
                 children: [
                   Expanded(
-                    child: SizedBox(
+                    child: LiquidGlassTabBar(
                       height: dockHeight,
-                      child: LiquidGlassSurface(
-                        borderRadius: 29,
-                        padding: const EdgeInsets.symmetric(horizontal: 6),
-                        child: Row(
-                          children: [
-                            _navItem(
-                              0,
-                              Icons.grid_view_outlined,
-                              Icons.grid_view_rounded,
-                              '物品',
-                            ),
-                            _navItem(
-                              1,
-                              Icons.home_outlined,
-                              Icons.home_rounded,
-                              '空间',
-                            ),
-                            _navItem(
-                              2,
-                              Icons.bar_chart_outlined,
-                              Icons.bar_chart_rounded,
-                              '统计',
-                            ),
-                            _navItem(
-                              3,
-                              Icons.favorite_border_rounded,
-                              Icons.favorite_rounded,
-                              '心愿',
-                            ),
-                          ],
+                      selectedIndex: _index,
+                      onSelect: _selectTab,
+                      items: const [
+                        LiquidGlassTabItem(
+                          icon: Icons.grid_view_outlined,
+                          activeIcon: Icons.grid_view_rounded,
+                          label: '物品',
                         ),
-                      ),
+                        LiquidGlassTabItem(
+                          icon: Icons.home_outlined,
+                          activeIcon: Icons.home_rounded,
+                          label: '空间',
+                        ),
+                        LiquidGlassTabItem(
+                          icon: Icons.bar_chart_outlined,
+                          activeIcon: Icons.bar_chart_rounded,
+                          label: '统计',
+                        ),
+                        LiquidGlassTabItem(
+                          icon: Icons.favorite_border_rounded,
+                          activeIcon: Icons.favorite_rounded,
+                          label: '心愿',
+                        ),
+                      ],
                     ),
                   ),
                   const SizedBox(width: 10),
@@ -583,93 +590,126 @@ class _HomeShellState extends State<HomeShell> {
     );
   }
 
-  Widget _navItem(int idx, IconData icon, IconData activeIcon, String label) {
-    final c = context.g;
-    final selected = _index == idx;
-    final inactiveColor = c.isDark
-        ? Colors.white.withValues(alpha: 0.54)
-        : c.inkTertiary;
-    return Expanded(
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: () {
-          if (_index != idx || _dialOpen) {
-            _shortcutNavEpoch++;
-            ShortcutNavigationGuard.bumpSavedItemNoticeEpoch();
-            ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
-            HapticFeedback.selectionClick();
-            setState(() {
-              _index = idx;
-              _dialOpen = false;
-            });
-          }
-        },
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 220),
-          curve: Curves.easeOutCubic,
-          height: 48,
-          decoration: selected
-              ? BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: c.isDark
-                        ? [
-                            Colors.white.withValues(alpha: 0.16),
-                            Colors.white.withValues(alpha: 0.08),
-                          ]
-                        : [
-                            Colors.white.withValues(alpha: 0.78),
-                            Colors.white.withValues(alpha: 0.42),
-                          ],
-                  ),
-                  borderRadius: BorderRadius.circular(23),
-                  border: Border.all(
-                    color: c.isDark
-                        ? Colors.white.withValues(alpha: 0.14)
-                        : Colors.white.withValues(alpha: 0.92),
-                    width: c.isDark ? 0.65 : 0.85,
-                  ),
-                  boxShadow: c.isDark
-                      ? null
-                      : [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.06),
-                            blurRadius: 8,
-                            offset: const Offset(0, 2),
-                          ),
-                        ],
-                )
-              : BoxDecoration(
-                  color: Colors.transparent,
-                  borderRadius: BorderRadius.circular(23),
-                ),
-          child: Semantics(
-            button: true,
-            selected: selected,
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    selected ? activeIcon : icon,
-                    size: 20,
-                    color: selected ? c.ink : inactiveColor,
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    label,
-                    style: TextStyle(
-                      fontSize: 10.5,
-                      fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-                      color: selected ? c.ink : inactiveColor,
-                      height: 1.1,
-                    ),
-                  ),
-                ],
-              ),
-            ),
+}
+
+/// Keeps all tab subtrees mounted with stable element identity while adding a
+/// subtle directional cross-glide when switching tabs.
+class _SmoothTabStack extends StatefulWidget {
+  const _SmoothTabStack({required this.index, required this.children});
+
+  final int index;
+  final List<Widget> children;
+
+  @override
+  State<_SmoothTabStack> createState() => _SmoothTabStackState();
+}
+
+class _SmoothTabStackState extends State<_SmoothTabStack>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl;
+  late int _currentIndex;
+  int? _previousIndex;
+  double _direction = 1.0;
+
+  @override
+  void initState() {
+    super.initState();
+    _currentIndex = widget.index;
+    _ctrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 200),
+      value: 1.0,
+    )..addStatusListener((status) {
+        if (status == AnimationStatus.completed &&
+            mounted &&
+            _previousIndex != null) {
+          setState(() => _previousIndex = null);
+        }
+      });
+  }
+
+  @override
+  void didUpdateWidget(covariant _SmoothTabStack oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.index != _currentIndex) {
+      final disableAnimations =
+          MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+      _direction = widget.index >= _currentIndex ? 1.0 : -1.0;
+      if (disableAnimations) {
+        _previousIndex = null;
+        _currentIndex = widget.index;
+        _ctrl.value = 1.0;
+      } else {
+        _previousIndex = _currentIndex;
+        _currentIndex = widget.index;
+        _ctrl.forward(from: 0.0);
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final animating = _previousIndex != null && _ctrl.isAnimating;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        for (var i = 0; i < widget.children.length; i++)
+          _buildChild(i, animating: animating),
+      ],
+    );
+  }
+
+  Widget _buildChild(int i, {required bool animating}) {
+    final isCurrent = i == _currentIndex;
+    final isPrevious = animating && i == _previousIndex;
+    final visible = isCurrent || isPrevious;
+
+    return Offstage(
+      offstage: !visible,
+      child: TickerMode(
+        enabled: visible,
+        child: IgnorePointer(
+          ignoring: !isCurrent,
+          child: AnimatedBuilder(
+            animation: _ctrl,
+            child: widget.children[i],
+            builder: (_, child) {
+              final double opacity;
+              final Offset offset;
+              if (!_ctrl.isAnimating) {
+                opacity = 1.0;
+                offset = Offset.zero;
+              } else if (i == _previousIndex) {
+                final t = _ctrl.value;
+                opacity = (1.0 - (t / 0.45)).clamp(0.0, 1.0);
+                offset = Offset(
+                  -Curves.easeOutCubic.transform(t) * 6.0 * _direction,
+                  0,
+                );
+              } else if (i == _currentIndex) {
+                final t = _ctrl.value;
+                opacity = Curves.easeOut.transform(
+                  ((t - 0.08) / 0.92).clamp(0.0, 1.0),
+                );
+                offset = Offset(
+                  (1.0 - Curves.easeOutCubic.transform(t)) * 10.0 * _direction,
+                  0,
+                );
+              } else {
+                opacity = 1.0;
+                offset = Offset.zero;
+              }
+              return Transform.translate(
+                offset: offset,
+                child: Opacity(opacity: opacity, child: child),
+              );
+            },
           ),
         ),
       ),

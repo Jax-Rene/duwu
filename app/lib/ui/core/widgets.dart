@@ -7,6 +7,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart'
     show SynchronousFuture, objectRuntimeType;
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 
 import '../../data/services/image_disk_cache.dart';
@@ -1710,6 +1711,534 @@ class _LiquidGlassRimPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _LiquidGlassRimPainter old) =>
       old.radius != radius || old.dark != dark || old.isCircle != isCircle;
+}
+
+/// Descriptor for a tab inside [LiquidGlassTabBar].
+class LiquidGlassTabItem {
+  const LiquidGlassTabItem({
+    required this.icon,
+    required this.activeIcon,
+    required this.label,
+  });
+
+  final IconData icon;
+  final IconData activeIcon;
+  final String label;
+}
+
+/// Floating Liquid Glass tab bar with a continuous spring-driven sliding pill,
+/// velocity-based fluid stretching, dynamic specular shimmer, icon crossfading,
+/// and horizontal scrub gesture support.
+class LiquidGlassTabBar extends StatefulWidget {
+  const LiquidGlassTabBar({
+    super.key,
+    required this.items,
+    required this.selectedIndex,
+    required this.onSelect,
+    this.height = 58.0,
+    this.borderRadius = 29.0,
+    this.horizontalPadding = 5.0,
+  }) : assert(items.length > 0);
+
+  final List<LiquidGlassTabItem> items;
+  final int selectedIndex;
+  final ValueChanged<int> onSelect;
+  final double height;
+  final double borderRadius;
+  final double horizontalPadding;
+
+  @override
+  State<LiquidGlassTabBar> createState() => _LiquidGlassTabBarState();
+}
+
+class _LiquidGlassTabBarState extends State<LiquidGlassTabBar>
+    with TickerProviderStateMixin {
+  static final SpringDescription _glideSpring =
+      SpringDescription.withDampingRatio(
+        mass: 1.0,
+        stiffness: 290.0,
+        ratio: 0.80,
+      );
+  static const Tolerance _springTolerance = Tolerance(
+    distance: 0.0015,
+    velocity: 0.005,
+  );
+
+  late final AnimationController _posCtrl;
+  late final AnimationController _energyCtrl;
+  int? _pressedIndex;
+  bool _dragging = false;
+  double _dragVelocity = 0.0;
+  int _dragLastHovered = 0;
+  int? _lastDragMicros;
+
+  @override
+  void initState() {
+    super.initState();
+    final initial = widget.selectedIndex.clamp(0, widget.items.length - 1);
+    _posCtrl = AnimationController.unbounded(
+      vsync: this,
+      value: initial.toDouble(),
+    );
+    _energyCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 130),
+      reverseDuration: const Duration(milliseconds: 280),
+    );
+    _dragLastHovered = initial;
+  }
+
+  @override
+  void didUpdateWidget(covariant LiquidGlassTabBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.selectedIndex != oldWidget.selectedIndex && !_dragging) {
+      _animateTo(widget.selectedIndex);
+    }
+  }
+
+  @override
+  void dispose() {
+    _posCtrl.dispose();
+    _energyCtrl.dispose();
+    super.dispose();
+  }
+
+  void _animateTo(int targetIndex, {double? initialVelocity}) {
+    final target = targetIndex.clamp(0, widget.items.length - 1);
+    final disableAnimations =
+        MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    if (disableAnimations) {
+      _posCtrl.value = target.toDouble();
+      return;
+    }
+    final velocity = (initialVelocity ?? _posCtrl.velocity).clamp(-22.0, 22.0);
+    final sim = SpringSimulation(
+      _glideSpring,
+      _posCtrl.value,
+      target.toDouble(),
+      velocity,
+      snapToEnd: true,
+      tolerance: _springTolerance,
+    );
+    _posCtrl.animateWith(sim);
+  }
+
+  double _rubberBand(double value, double min, double max) {
+    const maxOvershoot = 0.22;
+    if (value < min) {
+      final delta = min - value;
+      return min - (delta * maxOvershoot) / (delta + maxOvershoot * 3.0);
+    }
+    if (value > max) {
+      final delta = value - max;
+      return max + (delta * maxOvershoot) / (delta + maxOvershoot * 3.0);
+    }
+    return value;
+  }
+
+  void _handleDragStart(DragStartDetails details, double slotWidth) {
+    final count = widget.items.length;
+    if (slotWidth <= 0 || count <= 0) return;
+    _posCtrl.stop();
+    setState(() {
+      _dragging = true;
+      _pressedIndex = null;
+    });
+    _dragVelocity = 0.0;
+    _dragLastHovered = widget.selectedIndex.clamp(0, count - 1);
+    _lastDragMicros = details.sourceTimeStamp?.inMicroseconds;
+    _energyCtrl.animateTo(1.0, curve: Curves.easeOutCubic);
+    final rawPos = details.localPosition.dx / slotWidth - 0.5;
+    _posCtrl.value = _rubberBand(rawPos, 0.0, (count - 1).toDouble());
+  }
+
+  void _handleDragUpdate(DragUpdateDetails details, double slotWidth) {
+    final count = widget.items.length;
+    if (!_dragging || slotWidth <= 0 || count <= 0) return;
+    final rawPos = details.localPosition.dx / slotWidth - 0.5;
+    final nextPos = _rubberBand(rawPos, 0.0, (count - 1).toDouble());
+    final micros = details.sourceTimeStamp?.inMicroseconds;
+    if (micros != null && _lastDragMicros != null) {
+      final dt = (micros - _lastDragMicros!) / 1e6;
+      if (dt > 0) {
+        final instantVel = ((nextPos - _posCtrl.value) / dt).clamp(-18.0, 18.0);
+        _dragVelocity = _dragVelocity * 0.65 + instantVel * 0.35;
+      }
+    }
+    _lastDragMicros = micros;
+    _posCtrl.value = nextPos;
+    final hovered = nextPos.round().clamp(0, count - 1);
+    if (hovered != _dragLastHovered) {
+      _dragLastHovered = hovered;
+      HapticFeedback.selectionClick();
+    }
+  }
+
+  void _handleDragEnd(DragEndDetails details, double slotWidth) {
+    final count = widget.items.length;
+    if (!_dragging || slotWidth <= 0 || count <= 0) return;
+    final velSlotsPerSec = (details.velocity.pixelsPerSecond.dx / slotWidth)
+        .clamp(-16.0, 16.0);
+    final target = (_posCtrl.value + velSlotsPerSec * 0.06).round().clamp(
+      0,
+      count - 1,
+    );
+    setState(() {
+      _dragging = false;
+    });
+    _dragVelocity = 0.0;
+    _lastDragMicros = null;
+    _energyCtrl.animateTo(0.0, curve: Curves.easeOutCubic);
+    _animateTo(target, initialVelocity: velSlotsPerSec);
+    widget.onSelect(target);
+  }
+
+  void _handleDragCancel() {
+    if (!_dragging) return;
+    setState(() {
+      _dragging = false;
+    });
+    _dragVelocity = 0.0;
+    _lastDragMicros = null;
+    _energyCtrl.animateTo(0.0, curve: Curves.easeOutCubic);
+    _animateTo(widget.selectedIndex);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.g;
+    final dark = c.isDark;
+    final inactiveColor = dark
+        ? Colors.white.withValues(alpha: 0.54)
+        : c.inkTertiary;
+    final count = widget.items.length;
+
+    return SizedBox(
+      height: widget.height,
+      child: LiquidGlassSurface(
+        borderRadius: widget.borderRadius,
+        padding: EdgeInsets.symmetric(horizontal: widget.horizontalPadding),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final slotWidth = constraints.maxWidth / count;
+            return GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onHorizontalDragStart: (d) => _handleDragStart(d, slotWidth),
+              onHorizontalDragUpdate: (d) => _handleDragUpdate(d, slotWidth),
+              onHorizontalDragEnd: (d) => _handleDragEnd(d, slotWidth),
+              onHorizontalDragCancel: _handleDragCancel,
+              child: Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: AnimatedBuilder(
+                        animation: Listenable.merge([_posCtrl, _energyCtrl]),
+                        builder: (_, _) => CustomPaint(
+                          painter: _LiquidGlassTabPillPainter(
+                            position: _posCtrl.value,
+                            velocity: _dragging
+                                ? _dragVelocity
+                                : _posCtrl.velocity,
+                            energy: _energyCtrl.value,
+                            count: count,
+                            dark: dark,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  AnimatedBuilder(
+                    animation: _posCtrl,
+                    builder: (_, _) {
+                      final pos = _posCtrl.value;
+                      return Row(
+                        children: [
+                          for (var i = 0; i < count; i++)
+                            _buildTabItem(
+                              c: c,
+                              item: widget.items[i],
+                              index: i,
+                              pos: pos,
+                              inactiveColor: inactiveColor,
+                            ),
+                        ],
+                      );
+                    },
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTabItem({
+    required DuwuColors c,
+    required LiquidGlassTabItem item,
+    required int index,
+    required double pos,
+    required Color inactiveColor,
+  }) {
+    final proximity = Curves.easeOutCubic.transform(
+      (1.0 - (pos - index).abs()).clamp(0.0, 1.0),
+    );
+    final color = Color.lerp(inactiveColor, c.ink, proximity)!;
+    final pressed = _pressedIndex == index;
+
+    final Widget iconWidget;
+    if (proximity <= 0.01) {
+      iconWidget = Icon(item.icon, size: 20, color: color);
+    } else if (proximity >= 0.99) {
+      iconWidget = Icon(item.activeIcon, size: 20, color: color);
+    } else {
+      iconWidget = SizedBox(
+        width: 20,
+        height: 20,
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            Opacity(
+              opacity: (1.0 - proximity).clamp(0.0, 1.0),
+              child: Icon(item.icon, size: 20, color: color),
+            ),
+            Opacity(
+              opacity: proximity,
+              child: Icon(item.activeIcon, size: 20, color: color),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Expanded(
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTapDown: (_) {
+          if (_pressedIndex != index) {
+            setState(() => _pressedIndex = index);
+          }
+        },
+        onTapUp: (_) {
+          if (_pressedIndex == index) {
+            setState(() => _pressedIndex = null);
+          }
+        },
+        onTapCancel: () {
+          if (_pressedIndex == index) {
+            setState(() => _pressedIndex = null);
+          }
+        },
+        onTap: () {
+          if (index != widget.selectedIndex) {
+            HapticFeedback.selectionClick();
+            _animateTo(index);
+          }
+          widget.onSelect(index);
+        },
+        child: Semantics(
+          button: true,
+          selected: widget.selectedIndex == index,
+          child: AnimatedScale(
+            scale: pressed ? 0.93 : 1.0,
+            duration: Duration(milliseconds: pressed ? 90 : 220),
+            curve: pressed ? Curves.easeOutCubic : Curves.easeOutBack,
+            child: Center(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Transform.scale(
+                  scale: 1.0 + 0.045 * proximity,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      iconWidget,
+                      const SizedBox(height: 2),
+                      Text(
+                        item.label,
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.lerp(
+                            FontWeight.w400,
+                            FontWeight.w600,
+                            proximity,
+                          ),
+                          color: color,
+                          height: 1.1,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Paints the sliding Liquid Glass selection lens with velocity-driven stretch,
+/// soft wall cushioning, directional meniscus shimmer, and crisp rim light.
+class _LiquidGlassTabPillPainter extends CustomPainter {
+  const _LiquidGlassTabPillPainter({
+    required this.position,
+    required this.velocity,
+    required this.energy,
+    required this.count,
+    required this.dark,
+  });
+
+  final double position;
+  final double velocity;
+  final double energy;
+  final int count;
+  final bool dark;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.width <= 0 || size.height <= 0 || count <= 0) return;
+
+    final slotWidth = size.width / count;
+    final speedFactor = (velocity.abs() / 11.0).clamp(0.0, 1.0);
+    final lensEnergy = math.max(energy, speedFactor).clamp(0.0, 1.0);
+    final baseHeight = (size.height - 12.0).clamp(36.0, size.height - 6.0);
+    final pillHeight = math.min(size.height - 6.0, baseHeight + 3.0 * lensEnergy);
+    final extraWidth = slotWidth * (0.18 * speedFactor + 0.05 * energy);
+    final pillWidth = (slotWidth + extraWidth).clamp(slotWidth, size.width);
+    final trailOffset = (-velocity / 14.0).clamp(-1.0, 1.0) * slotWidth * 0.055;
+    final center = (position + 0.5) * slotWidth + trailOffset;
+
+    final minWidth = slotWidth * 0.92;
+    var left = (center - pillWidth / 2).clamp(0.0, size.width - minWidth);
+    var right = (center + pillWidth / 2).clamp(minWidth, size.width);
+    if (right - left < minWidth) {
+      if (left <= 0.001) {
+        right = math.min(size.width, minWidth);
+      } else {
+        left = math.max(0.0, size.width - minWidth);
+      }
+    }
+
+    final top = (size.height - pillHeight) / 2;
+    final rect = Rect.fromLTRB(left, top, right, top + pillHeight);
+    final rrect = RRect.fromRectAndRadius(
+      rect,
+      Radius.circular(pillHeight / 2),
+    );
+
+    // 1. Soft ambient contact shadow
+    if (dark) {
+      if (lensEnergy > 0.01) {
+        canvas.drawRRect(
+          rrect.shift(const Offset(0, 2.0)),
+          Paint()
+            ..color = Colors.black.withValues(alpha: 0.24 * lensEnergy)
+            ..maskFilter = MaskFilter.blur(
+              BlurStyle.normal,
+              6.0 + 4.0 * lensEnergy,
+            ),
+        );
+      }
+    } else {
+      canvas.drawRRect(
+        rrect.shift(Offset(0, 2.0 + 1.5 * lensEnergy)),
+        Paint()
+          ..color = Colors.black.withValues(alpha: 0.06 + 0.04 * lensEnergy)
+          ..maskFilter = MaskFilter.blur(
+            BlurStyle.normal,
+            8.0 + 4.0 * lensEnergy,
+          ),
+      );
+    }
+
+    // 2. Translucent glass lens body
+    canvas.drawRRect(
+      rrect,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: dark
+              ? [
+                  Colors.white.withValues(alpha: 0.17 + 0.07 * lensEnergy),
+                  Colors.white.withValues(alpha: 0.08 + 0.04 * lensEnergy),
+                ]
+              : [
+                  Colors.white.withValues(alpha: 0.82 + 0.10 * lensEnergy),
+                  Colors.white.withValues(alpha: 0.44 + 0.10 * lensEnergy),
+                ],
+        ).createShader(rect),
+    );
+
+    // 3. Velocity-shifted top meniscus specular sheen
+    final highlightShift = (velocity / 12.0).clamp(-1.0, 1.0) * 0.25;
+    canvas.save();
+    canvas.clipRRect(rrect);
+    final sheenRect = Rect.fromLTWH(
+      rect.left,
+      rect.top,
+      rect.width,
+      rect.height * 0.56,
+    );
+    canvas.drawRect(
+      sheenRect,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment(-0.8 + highlightShift, -1.0),
+          end: Alignment(0.8 + highlightShift, 1.0),
+          colors: dark
+              ? [
+                  Colors.white.withValues(alpha: 0.02),
+                  Colors.white.withValues(alpha: 0.10 + 0.08 * lensEnergy),
+                  Colors.white.withValues(alpha: 0.0),
+                ]
+              : [
+                  Colors.white.withValues(alpha: 0.12),
+                  Colors.white.withValues(alpha: 0.52 + 0.18 * lensEnergy),
+                  Colors.white.withValues(alpha: 0.0),
+                ],
+          stops: const [0.0, 0.46, 1.0],
+        ).createShader(sheenRect),
+    );
+    canvas.restore();
+
+    // 4. Crisp directional inner rim highlight
+    final strokeWidth = dark ? 0.75 : 0.95;
+    final rimRRect = rrect.deflate(strokeWidth / 2);
+    canvas.drawRRect(
+      rimRRect,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: dark
+              ? [
+                  Colors.white.withValues(alpha: 0.22 + 0.10 * lensEnergy),
+                  Colors.white.withValues(alpha: 0.06),
+                  Colors.white.withValues(alpha: 0.14 + 0.06 * lensEnergy),
+                ]
+              : [
+                  Colors.white.withValues(alpha: 0.96),
+                  Colors.white.withValues(alpha: 0.45),
+                  Colors.white.withValues(alpha: 0.88),
+                ],
+          stops: const [0.0, 0.50, 1.0],
+        ).createShader(rect)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = strokeWidth,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _LiquidGlassTabPillPainter old) =>
+      old.position != position ||
+      old.velocity != velocity ||
+      old.energy != energy ||
+      old.count != count ||
+      old.dark != dark;
 }
 
 /// Action entry displayed inside [LiquidGlassSpeedDialOverlay].
